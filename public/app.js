@@ -10,6 +10,8 @@ md.renderer.rules.link_open = (tokens, i, o, e, self) => {
 
 // ---------- i18n: tables and tr() live in i18n.js (a classic script, loaded before this module)
 const i18n = window.i18n, tr = i18n.t
+// Default columns (by slug) show in the UI language; the server's slug and name are never changed.
+const colName = c => i18n.column(c.slug, c.name)
 
 // ---------- tiny DOM kit
 const $ = s => document.querySelector(s)
@@ -60,7 +62,7 @@ async function api(method, url, body) {
   const data = (r.headers.get('content-type') || '').includes('json') ? await r.json() : await r.text()
   if (!r.ok) {
     if (r.status === 401 && S.me) location.reload()
-    throw Object.assign(new Error(data.error || r.statusText), { status: r.status, data })
+    throw Object.assign(new Error(i18n.error(data.error || r.statusText)), { status: r.status, data })
   }
   return data
 }
@@ -146,8 +148,9 @@ async function loadBoard() {
       ondragover: e => { if (e.dataTransfer.types.includes('text/plain')) { e.preventDefault(); col.cards.classList.add('drop') } },
       ondragleave: e => { if (!col.cards.contains(e.relatedTarget)) col.cards.classList.remove('drop') },
       ondrop: e => drop(e, col) }, col.more)
+    col.head = h('span', {}, colName(c)); col.name = c.name
     S.cols.set(c.slug, col)
-    return h('section', { class: 'col' }, h('div', { class: 'col-head' }, c.name, col.count), col.cards)
+    return h('section', { class: 'col' }, h('div', { class: 'col-head' }, col.head, col.count), col.cards)
   }))
   S.cols.forEach(c => observer.observe(c.more))
 }
@@ -244,7 +247,7 @@ function relabel() {
   if (S.me) $('#btn-logout').title = tr('signout.name', { name: S.me.name })
   if (S.board) {
     renderFilters()
-    S.cols.forEach(c => c.cards.setAttribute('data-empty', tr('board.empty')))
+    S.cols.forEach(c => { c.cards.setAttribute('data-empty', tr('board.empty')); c.head.textContent = colName(c) })
     S.cards.forEach(({ t: ticket, el }) => {
       const fresh = card(ticket), focused = document.activeElement === el
       fresh.className = el.className; fresh.classList.remove('flash'); el.replaceWith(fresh)
@@ -280,7 +283,7 @@ function connect() {
 const EVENTS = {
   created: ['plus', () => tr('ev.created')],
   comment: ['message-square', () => tr('ev.comment')],
-  moved: ['arrow-right', ev => [tr('ev.moved'), h('b', {}, ev.body.split(' → ').pop())]],
+  moved: ['arrow-right', ev => [tr('ev.moved'), h('b', {}, i18n.columnName(ev.body.split(' → ').pop()))]], // the server stores column names
   assigned: ['user', ev => ev.body ? [tr('ev.assigned'), h('b', {}, ev.body)] : tr('ev.unassigned')],
   edited: ['pencil', ev => tr('ev.edited', { what: ev.body.split(', ').map(fieldName).join(', ') })],
   deleted: ['trash-2', ev => [tr('ev.deleted'), h('b', {}, ev.body)]],
@@ -369,7 +372,7 @@ window.addEventListener('hashchange', route)
 function route() { const id = +location.hash.slice(1); id ? openTicket(id) : dlg.open && dlg.close() }
 const field = (label, ...kids) => h('label', { class: 'field' }, h('span', {}, label), ...kids)
 const selects = (t, onchange) => ({
-  column: h('select', { name: 'column', onchange }, options(S.board.columns.map(c => [c.slug, c.name]), t.column)),
+  column: h('select', { name: 'column', onchange }, options(S.board.columns.map(c => [c.slug, colName(c)]), t.column)),
   assignee: h('select', { name: 'assignee', onchange }, options([['', tr('unassigned')], ...S.board.users.map(u => [u.name, (u.kind === 'agent' ? '◆ ' : '') + u.name])], t.assignee)),
 })
 // A ticket's projects: a flair per project with a remove button, then a picker that adds one. A div, not a <label>:
@@ -415,7 +418,8 @@ async function openTicket(id) {
     t = fresh
     if (title !== document.activeElement || title.value === title.dataset.was) title.value = title.dataset.was = t.title
     Object.values(sel).forEach(s => { if (s !== document.activeElement) s.value = t[s.name] || '' })
-    pill.textContent = S.board.columns.find(c => c.slug === t.column)?.name ?? t.column
+    const col = S.board.columns.find(c => c.slug === t.column)
+    pill.textContent = col ? colName(col) : t.column
     createdBy.replaceChildren(who(t.created_by), h('div', { class: 'faint' }, tr('ticket.created'), time(t.created_at), tr('ticket.updated'), time(t.updated_at)))
     projects.set(projectsOf(t))
     repo.replaceChildren(...[...new Set(projectsOf(t).map(n => project(n)?.repo).filter(Boolean))].map(r =>
@@ -497,7 +501,9 @@ async function renderSettings(keyNotice) {
   if (S.tab === 'columns') {
     const name = h('input', { placeholder: tr('settings.newColumn'), required: true })
     body = [h('div', { class: 'list' }, board.columns.map((c, i) => h('div', { class: 'item' },
+      // The input edits the real name (renaming changes the slug agents use), so a translated default name is shown beside it.
       h('input', { class: 'ghost-input grow', value: c.name, 'aria-label': tr('settings.columnName'), onchange: act(e => api('PATCH', '/columns/' + c.slug, { name: e.target.value })) }),
+      colName(c) !== c.name && h('span', { class: 'faint', title: tr('settings.columnShown', { name: colName(c) }) }, colName(c)),
       h('span', { class: 'count' }, c.count),
       h('div', { class: 'actions' },
         btn('chevron-left', tr('settings.moveLeft'), act(() => api('PATCH', '/columns/' + c.slug, { index: i - 1 })), 'ghost icon sm'),

@@ -176,10 +176,12 @@ for (const width of [320, 1024]) {
     expect(layout.empty).toContain('Пусто')
     expect(layout.pageWidth).toBe(width)
     for (const control of layout.controls) { expect(control.left).toBeGreaterThanOrEqual(0); expect(control.right).toBeLessThanOrEqual(width) }
-    // The ticket dialog opens in the chosen language; column names are board data and stay as the server sent them.
+    // Default columns are shown in the chosen language (by slug); the ticket dialog follows.
+    await expect(page.locator('.col-head').nth(1)).toContainText('В работе')
     await page.locator('.card').click()
     await expect(page.locator('#ticket .section-head').first()).toContainText('Описание')
-    await expect(page.locator('#ticket .pill')).toHaveText('In Progress')
+    await expect(page.locator('#ticket .pill')).toHaveText('В работе')
+    await expect(page.locator('#ticket select[name="column"] option:checked')).toHaveText('В работе')
     await page.locator('#ticket .dlg-top button[title="Закрыть"]').click()
     await expect(page).toHaveURL('http://board.test/') // the close event has cleared #42, so the reload lands on the board
     // The choice is remembered per browser.

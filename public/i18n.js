@@ -1,6 +1,8 @@
 // Loaded synchronously in <head> (inline scripts are blocked by the CSP) so <html lang> is right before first paint.
 // localStorage.lang is a supported language code or unset (follow the browser). app.js owns the picker and re-renders.
-// Only the UI chrome is translated: column names, API errors and comment headings come from the server unchanged.
+// The UI chrome is translated here; so are the default column names (by slug, at display time: the slugs and the
+// names in the database never change, agents depend on them) and the server's known error messages.
+// Ticket text, project/user names, custom column names and comment headings stay as they are.
 {
   const STRINGS = {
     en: {
@@ -52,6 +54,9 @@
       'field.description': 'description',
       'field.links': 'links',
       'field.project': 'project',
+      'field.name': 'name',
+      'field.body': 'description',
+      'field.comment': 'comment',
       'file': 'file',
       'file.remove': 'Remove {name}',
       'file.attach': 'Attach files',
@@ -115,6 +120,45 @@
       'copy.done': 'Copied',
       'copy.failed': 'Copy failed; select the key instead',
       'copy.manual': 'Select the key and copy it',
+      'col.to-do': 'To Do',
+      'col.in-progress': 'In Progress',
+      'col.in-review': 'In Review',
+      'col.external-block': 'External block',
+      'col.done': 'Done',
+      'settings.columnShown': 'Shown as “{name}”',
+      'err.required': '{field} is required',
+      'err.tooLong': '{field} must be a string of at most {max} chars',
+      'err.unknownColumn': 'unknown column "{name}"',
+      'err.unknownProject': 'unknown project "{name}"',
+      'err.projectNotFound': 'project "{name}" not found',
+      'err.tooManyProjects': 'projects must be a list of at most 20 project names',
+      'err.blankName': 'name must not be blank',
+      'err.dotName': 'name must not be . or ..',
+      'err.color': 'color must be #rrggbb',
+      'err.repo': 'repo must be an http(s) URL or null',
+      'err.unknownUser': 'unknown user "{name}"',
+      'err.links': 'links must be http(s) URLs',
+      'err.ticketNotFound': 'ticket #{id} not found',
+      'err.wrongColumn': 'ticket #{id} is in "{now}", not "{was}"',
+      'err.namePattern': 'name may contain letters, digits, _ . - only',
+      'err.email': 'valid email required',
+      'err.password': 'password must be 8-256 chars',
+      'err.tooBig': 'body over {max} bytes',
+      'err.humansOnly': 'humans only',
+      'err.alreadySetUp': 'already set up',
+      'err.setupToken': 'setup token required: open the setup link printed in the server log',
+      'err.tooManySignins': 'too many failed sign-ins; try again in 15 minutes',
+      'err.wrongPassword': 'wrong email or password',
+      'err.emptyUpload': 'empty upload',
+      'err.slugless': 'name needs a letter or digit',
+      'err.columnNotEmpty': 'column still has {n} tickets; move them first',
+      'err.lastColumn': 'cannot delete the last column',
+      'err.deleteSelf': 'cannot delete yourself',
+      'err.notFound': 'not found',
+      'err.crossOrigin': 'cross-origin request refused',
+      'err.unauthorized': 'unauthorized',
+      'err.exists': 'already exists: {what}',
+      'err.internal': 'internal error',
     },
     ru: {
       'auth.username': 'Имя пользователя',
@@ -165,6 +209,9 @@
       'field.description': 'описание',
       'field.links': 'ссылки',
       'field.project': 'проект',
+      'field.name': 'название',
+      'field.body': 'описание',
+      'field.comment': 'комментарий',
       'file': 'файл',
       'file.remove': 'Убрать: {name}',
       'file.attach': 'Прикрепить файлы',
@@ -228,6 +275,45 @@
       'copy.done': 'Скопировано',
       'copy.failed': 'Не удалось скопировать; выделите ключ вручную',
       'copy.manual': 'Выделите ключ и скопируйте его',
+      'col.to-do': 'К выполнению',
+      'col.in-progress': 'В работе',
+      'col.in-review': 'На ревью',
+      'col.external-block': 'Внешняя блокировка',
+      'col.done': 'Готово',
+      'settings.columnShown': 'Отображается как «{name}»',
+      'err.required': 'Заполните поле «{field}»',
+      'err.tooLong': 'Поле «{field}»: не длиннее {max} символов',
+      'err.unknownColumn': 'Неизвестная колонка «{name}»',
+      'err.unknownProject': 'Неизвестный проект «{name}»',
+      'err.projectNotFound': 'Проект «{name}» не найден',
+      'err.tooManyProjects': 'У тикета может быть не больше 20 проектов',
+      'err.blankName': 'Название не может быть пустым',
+      'err.dotName': 'Название не может быть «.» или «..»',
+      'err.color': 'Цвет должен быть в формате #rrggbb',
+      'err.repo': 'Репозиторий должен быть ссылкой http(s)',
+      'err.unknownUser': 'Неизвестный пользователь «{name}»',
+      'err.links': 'Ссылки должны начинаться с http:// или https://',
+      'err.ticketNotFound': 'Тикет #{id} не найден',
+      'err.wrongColumn': 'Тикет #{id} уже в колонке «{now}», а не «{was}»',
+      'err.namePattern': 'Имя может содержать только латинские буквы, цифры, _ . -',
+      'err.email': 'Укажите корректный адрес эл. почты',
+      'err.password': 'Пароль должен быть от 8 до 256 символов',
+      'err.tooBig': 'Слишком большой запрос (больше {max} байт)',
+      'err.humansOnly': 'Доступно только людям',
+      'err.alreadySetUp': 'Аккаунт владельца уже создан',
+      'err.setupToken': 'Нужен токен настройки: откройте ссылку для настройки из лога сервера',
+      'err.tooManySignins': 'Слишком много неудачных попыток входа; попробуйте через 15 минут',
+      'err.wrongPassword': 'Неверная эл. почта или пароль',
+      'err.emptyUpload': 'Пустой файл',
+      'err.slugless': 'В названии нужна хотя бы одна латинская буква или цифра',
+      'err.columnNotEmpty': 'В колонке ещё есть тикеты ({n}); сначала переместите их',
+      'err.lastColumn': 'Нельзя удалить последнюю колонку',
+      'err.deleteSelf': 'Нельзя удалить самого себя',
+      'err.notFound': 'Не найдено',
+      'err.crossOrigin': 'Запрос с другого сайта отклонён',
+      'err.unauthorized': 'Нужно войти',
+      'err.exists': 'Уже существует: {what}',
+      'err.internal': 'Внутренняя ошибка сервера',
     },
   }
   const NAMES = { en: 'English', ru: 'Русский' }
@@ -251,6 +337,61 @@
     const s = own(STRINGS[lang], key) ? STRINGS[lang][key] : own(STRINGS.en, key) ? STRINGS.en[key] : key
     return vars ? s.replace(/\{(\w+)\}/g, (m, k) => own(vars, k) ? String(vars[k]) : m) : s
   }
+  // The five columns a new board starts with. Their slugs are what agents use, so they are translated only on screen;
+  // a column the owner added or renamed to something else keeps its own name.
+  const COLUMNS = ['to-do', 'in-progress', 'in-review', 'external-block', 'done']
+  const slugify = s => String(s).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') // as on the server
+  const column = (slug, name = slug) => lang !== 'en' && COLUMNS.includes(slug) && own(STRINGS[lang], 'col.' + slug) ? STRINGS[lang]['col.' + slug] : name
+  // A column by its name alone (history events store names): its slug is derived from the name, so a later column
+  // with a default slug (say one named "DONE") is shown under the default's translated name too.
+  const columnName = name => column(slugify(name), name)
+  // Known server error messages (server.js), matched whole; anything else is shown as the server wrote it.
+  const ERRORS = [
+    [/^(.+) is required$/, 'err.required', ['field']],
+    [/^(.+) must be a string of at most (\d+) chars$/, 'err.tooLong', ['field', 'max']],
+    [/^unknown column "(.*)" \(GET \/api\/board lists them\)$/, 'err.unknownColumn', ['name']],
+    [/^unknown project "(.*)"$/, 'err.unknownProject', ['name']],
+    [/^project "(.*)" not found$/, 'err.projectNotFound', ['name']],
+    [/^projects must be a list of at most 20 project names$/, 'err.tooManyProjects'],
+    [/^name must not be blank$/, 'err.blankName'],
+    [/^name must not be \. or \.\.$/, 'err.dotName'],
+    [/^color must be #rrggbb$/, 'err.color'],
+    [/^repo must be an http\(s\) URL or null$/, 'err.repo'],
+    [/^unknown user "(.*)"$/, 'err.unknownUser', ['name']],
+    [/^links must be http\(s\) URLs$/, 'err.links'],
+    [/^ticket #(\d+) not found$/, 'err.ticketNotFound', ['id']],
+    [/^ticket #(\d+) is in "(.*)", not "(.*)"$/, 'err.wrongColumn', ['id', 'now', 'was']],
+    [/^name may contain letters, digits, _ \. - only$/, 'err.namePattern'],
+    [/^valid email required$/, 'err.email'],
+    [/^password must be 8-256 chars$/, 'err.password'],
+    [/^body over (\d+) bytes$/, 'err.tooBig', ['max']],
+    [/^humans only$/, 'err.humansOnly'],
+    [/^already set up$/, 'err.alreadySetUp'],
+    [/^setup token required: open the setup link printed in the server log$/, 'err.setupToken'],
+    [/^too many failed sign-ins; try again in 15 minutes$/, 'err.tooManySignins'],
+    [/^wrong email or password$/, 'err.wrongPassword'],
+    [/^empty upload$/, 'err.emptyUpload'],
+    [/^name needs a letter or digit$/, 'err.slugless'],
+    [/^column still has (\d+) tickets; move them first$/, 'err.columnNotEmpty', ['n']],
+    [/^cannot delete the last column$/, 'err.lastColumn'],
+    [/^cannot delete yourself$/, 'err.deleteSelf'],
+    [/^not found$/, 'err.notFound'],
+    [/^cross-origin request refused$/, 'err.crossOrigin'],
+    [/^unauthorized(?:: .*)?$/, 'err.unauthorized'],
+    [/^already exists: (.*)$/, 'err.exists', ['what']],
+    [/^internal error$/, 'err.internal'],
+  ]
+  // Column slugs in the 409 "wrong column" message are shown as column names; known field names are translated.
+  const ERROR_VARS = { field: v => own(STRINGS[lang], 'field.' + v) ? STRINGS[lang]['field.' + v] : v, now: v => column(slugify(v), v), was: v => column(slugify(v), v) }
+  const error = msg => {
+    msg = String(msg ?? '')
+    if (lang === 'en') return msg
+    for (const [re, key, names = []] of ERRORS) {
+      const m = re.exec(msg)
+      if (m) return t(key, Object.fromEntries(names.map((n, i) => [n, ERROR_VARS[n] ? ERROR_VARS[n](m[i + 1]) : m[i + 1]])))
+    }
+    return msg
+  }
   // Static markup: data-i18n sets the text, data-i18n-<attr> sets that attribute.
   const ATTRS = ['placeholder', 'title', 'aria-label']
   const apply = (root = document) => {
@@ -259,7 +400,7 @@
   }
   sync()
   window.i18n = {
-    STRINGS, NAMES, LANGS, ATTRS, t, apply, sync,
+    STRINGS, NAMES, LANGS, ATTRS, COLUMNS, ERRORS, t, apply, sync, column, columnName, error, slugify,
     get lang() { return lang },
     get locale() { return locale() },
     set(next) { if (LANGS.includes(next)) { try { localStorage.setItem('lang', next) } catch {} lang = next; document.documentElement.lang = lang } return lang },
