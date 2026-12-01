@@ -13,6 +13,7 @@ class Element {
   append(...kids) { for (const k of kids) { this.children.push(k); if (k instanceof Element) k.parent = this } }
   replaceChildren(...kids) { this.children.forEach(k => { if (k instanceof Element) k.parent = null }); this.children = []; this.append(...kids) }
   insertBefore(el, before) { const i = this.children.indexOf(before); assert.notEqual(i, -1); this.children.splice(i, 0, el); el.parent = this }
+  replaceWith(el) { const i = this.parent.children.indexOf(this); this.parent.children[i] = el; el.parent = this.parent; this.parent = null }
   remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null } }
   get textContent() { return this.children.map(k => k instanceof Element ? k.textContent : String(k)).join('') }
   set textContent(v) { this.replaceChildren(String(v)) }
@@ -23,25 +24,30 @@ class Element {
   } }
 }
 const source = fs.readFileSync(new URL('./public/app.js', import.meta.url), 'utf8')
-function app({ storageFails = false } = {}) {
+const i18nSource = fs.readFileSync(new URL('./public/i18n.js', import.meta.url), 'utf8')
+function app({ storageFails = false, languages = ['en-US'], stored = {} } = {}) {
   const nodes = new Map(), window = new Element(), document = new Element(), streams = [], writes = [], requests = []
   document.querySelector = s => { if (!nodes.has(s)) nodes.set(s, new Element()); return nodes.get(s) }
   document.createElement = document.createElementNS = () => new Element()
+  document.documentElement = new Element(); document.querySelectorAll = () => []
+  const saved = new Map(Object.entries(stored))
   const location = { pathname: '/', search: '?project=Demo&assignee=other', hash: '', reloads: 0, reload() { this.reloads++ }, replace(url) { this.replaced = url } }
   let response = { status: 200, data: { id: 7, name: 'viewer' } }
   const context = vm.createContext({ document, window, location, markdownit, URLSearchParams, Blob,
-    crypto: {}, localStorage: { getItem: () => null, setItem: (k, v) => { if (storageFails) throw new Error('Storage unavailable'); writes.push([k, v]) } },
+    crypto: {}, navigator: { languages, language: languages[0] },
+    localStorage: { getItem: k => saved.get(k) ?? null, setItem: (k, v) => { if (storageFails) throw new Error('Storage unavailable'); writes.push([k, v]); saved.set(k, v) } },
     setInterval() {}, setTimeout() {}, clearTimeout() {},
     IntersectionObserver: class { observe() {} unobserve() {} },
     EventSource: class { constructor() { streams.push(this) } },
     fetch: async (url, options) => { requests.push([url, options]); const r = response; return { ok: r.status === 200, status: r.status, headers: { get: () => 'application/json' }, json: async () => r.data } },
   })
   // Only replace browser-only import and automatic startup; all app logic is unchanged.
-  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon }', context)
+  vm.runInContext(i18nSource, context) // a classic script in the page, loaded before the app module
+  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon, switchLang, describe, time, feedItem, i18n }', context)
   const api = context.app
   api.S.me = { id: 7, name: 'viewer' }; api.S.board = { projects: [], users: [] }
   api.S.f = { q: '', project: '', assignee: '' }
-  return { ...api, document, window, location, streams, writes, requests, nodes, respond: (status, data) => { response = { status, data } } }
+  return { ...api, document, window, location, streams, writes, requests, nodes, saved, respond: (status, data) => { response = { status, data } } }
 }
 const ticket = { id: 42, title: 'Example', column: 'to-do', project: null, assignee: 'viewer', assignee_id: 7, position: 0, updated_at: '2026-10-03T00:00:00Z' }
 const highlighted = el => el.classList.contains('assigned-to-me')
@@ -180,4 +186,75 @@ test('filters and flairs cover every project on a ticket, and older single-proje
   a.S.f = { q: '', project: 'none', assignee: '' }
   assert.equal(a.matches({ ...ticket, projects: [] }), true)
   assert.match(a.card(both).textContent, /RadiantTodorant/)
+})
+
+test('language follows the saved choice, then the browser, and the picker relabels what is on screen', () => {
+  assert.equal(app().i18n.lang, 'en')
+  assert.equal(app({ languages: ['de-DE', 'ru-RU', 'en'] }).i18n.lang, 'ru')
+  assert.equal(app({ languages: ['ru'], stored: { lang: 'en' } }).i18n.lang, 'en')
+  assert.equal(app({ languages: ['ru'], stored: { lang: 'xx' } }).i18n.lang, 'ru')
+
+  const a = app()
+  const lane = new Element(); lane.append(a.card(ticket))
+  assert.match(lane.textContent, /Assigned to you/)
+  assert.equal(a.describe({ type: 'edited', body: 'title, description, custom' }), 'edited title, description, custom')
+  a.switchLang()
+  assert.equal(a.i18n.lang, 'ru')
+  assert.equal(a.document.documentElement.lang, 'ru')
+  assert.deepEqual(a.writes.at(-1), ['lang', 'ru'])
+  assert.equal(a.nodes.get('#btn-lang').textContent, 'RU')
+  assert.match(lane.textContent, /Назначен вам/)
+  assert.equal(highlighted(a.S.cards.get(42).el), true)
+  assert.equal(a.describe({ type: 'edited', body: 'title, description, custom' }), 'изменил(а): заголовок, описание, custom')
+  assert.equal(a.describe({ type: 'assigned', body: '' }), 'снял(а) исполнителя')
+  assert.equal(a.time(new Date(Date.now() - 5 * 60e3).toISOString()).textContent, '5 мин')
+  assert.equal(a.nodes.get('#btn-logout').title, 'Выйти (viewer)')
+  assert.equal(a.nodes.get('#live').title, 'Подключение…')
+  a.switchLang()
+  assert.equal(a.i18n.lang, 'en')
+  assert.match(lane.textContent, /Assigned to you/)
+})
+
+test('another tab switching language relabels this one; a failing storage still switches in memory', async () => {
+  const a = app()
+  a.saved.set('lang', 'ru'); await a.window.dispatch('storage', { key: 'lang' })
+  assert.equal(a.i18n.lang, 'ru')
+  assert.equal(a.nodes.get('#btn-lang').textContent, 'RU')
+  assert.equal(a.location.reloads, 0)
+  assert.equal(a.writes.length, 0)
+  const b = app({ storageFails: true })
+  b.switchLang()
+  assert.equal(b.i18n.lang, 'ru')
+  assert.equal(b.document.documentElement.lang, 'ru')
+  assert.equal(b.document.querySelector('#toasts').textContent, '')
+})
+
+test('the sign-in form and the activity feed follow the language; an open settings dialog is left alone', async () => {
+  const a = app({ languages: ['ru-RU'] }), form = a.document.querySelector('#auth'), submit = new Element()
+  form.elements = { name: {}, email: {}, password: {} }
+  form.querySelector = () => submit
+  a.S.me = null; a.S.board = null
+  a.showAuth(true)
+  assert.equal(submit.textContent, 'Создать аккаунт владельца')
+  assert.match(a.document.querySelector('#auth-hint').textContent, /^Первый запуск/)
+  assert.equal(a.nodes.get('#btn-lang-auth').textContent, 'RU')
+  a.nodes.get('#btn-lang-auth').onclick()
+  assert.equal(submit.textContent, 'Create owner account')
+  assert.match(a.document.querySelector('#auth-hint').textContent, /^First run/)
+
+  const b = app(), feed = b.document.querySelector('#feed'), settings = b.document.querySelector('#settings')
+  Object.defineProperty(feed, 'lastChild', { get() { return this.children.at(-1) } })
+  feed.prepend = el => { feed.children.unshift(el); el.parent = feed }
+  feed.loaded = true; feed.events = []; feed.scrollTop = 40
+  b.feedItem({ id: 1, type: 'created', user: 'viewer', ticket_id: 1, ticket_title: 'First', created_at: '2026-10-03T00:00:00Z' }, true)
+  b.feedItem({ id: 2, type: 'moved', user: 'viewer', body: 'To Do → Done', ticket_id: 1, ticket_title: 'First', created_at: '2026-10-03T00:00:00Z' })
+  assert.match(feed.children[0].textContent, /viewer moved to Done #1/)
+  settings.open = true; settings.append('API key, shown once')
+  const requests = b.requests.length
+  b.switchLang()
+  assert.deepEqual(feed.children.map(li => li.textContent.includes('переместил(а) в Done')), [true, false])
+  assert.match(feed.children[1].textContent, /viewer создал\(а\) #1/)
+  assert.equal(feed.scrollTop, 40)
+  assert.equal(settings.textContent, 'API key, shown once')
+  assert.equal(b.requests.length, requests)
 })

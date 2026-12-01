@@ -28,7 +28,7 @@ async function board(page, list = [ticket42]) {
     if (path === '/api/stream') return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 3600000\n: fixture\n\n' })
     if (path === '/vendor/markdown-it.mjs') return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', import.meta.url), 'utf8') })
     const file = path === '/' ? 'index.html' : path.slice(1)
-    if (['index.html', 'app.js', 'theme.js', 'style.css', 'icons.svg'].includes(file)) return route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/html', body: await publicFile(file) })
+    if (['index.html', 'app.js', 'theme.js', 'i18n.js', 'style.css', 'icons.svg'].includes(file)) return route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/html', body: await publicFile(file) })
     return route.fulfill({ status: 404, body: '' })
   })
   await page.goto('http://board.test/')
@@ -153,3 +153,41 @@ test('the ticket dialog fits six projects on a phone', async ({ page }) => {
   await expect(picker.locator('.flair')).toHaveCount(6)
   expect(await picker.evaluate(p => p.scrollWidth <= p.clientWidth)).toBe(true)
 })
+
+for (const width of [320, 1024]) {
+  test('language picker switches the live board to Russian and back at ' + width + 'px', async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 })
+    await board(page)
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    await expect(page.locator('#btn-lang')).toHaveText('EN')
+    await page.locator('#btn-lang').click()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ru')
+    await expect(page.locator('#btn-lang')).toHaveText('RU')
+    await expect(page.locator('#btn-new')).toHaveText('Создать')
+    await expect(page.locator('#f-q')).toHaveAttribute('placeholder', 'Поиск или #id')
+    await expect(page.locator('#f-assignee option').first()).toHaveText('Все исполнители')
+    await expect(page.locator('.card')).toHaveCount(1)
+    await expect(page.locator('.card .assignment-cue')).toHaveText('Назначен вам')
+    await expect(page.locator('.card time')).toHaveText('только что')
+    await page.screenshot({ path: info.outputPath('board-ru.png') })
+    const layout = await page.evaluate(() => ({
+      empty: getComputedStyle(document.querySelector('.cards'), '::before').content, pageWidth: document.documentElement.scrollWidth,
+      controls: [...document.querySelectorAll('header button, header select, header input')].map(e => ({ left: e.getBoundingClientRect().left, right: e.getBoundingClientRect().right })) }))
+    expect(layout.empty).toContain('Пусто')
+    expect(layout.pageWidth).toBe(width)
+    for (const control of layout.controls) { expect(control.left).toBeGreaterThanOrEqual(0); expect(control.right).toBeLessThanOrEqual(width) }
+    // The ticket dialog opens in the chosen language; column names are board data and stay as the server sent them.
+    await page.locator('.card').click()
+    await expect(page.locator('#ticket .section-head').first()).toContainText('Описание')
+    await expect(page.locator('#ticket .pill')).toHaveText('In Progress')
+    await page.locator('#ticket .dlg-top button[title="Закрыть"]').click()
+    await expect(page).toHaveURL('http://board.test/') // the close event has cleared #42, so the reload lands on the board
+    // The choice is remembered per browser.
+    await page.reload()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'ru')
+    await expect(page.locator('#btn-new')).toHaveText('Создать')
+    await page.locator('#btn-lang').click()
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+    await expect(page.locator('#btn-new')).toHaveText('New')
+  })
+}

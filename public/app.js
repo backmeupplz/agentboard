@@ -8,6 +8,9 @@ md.renderer.rules.link_open = (tokens, i, o, e, self) => {
   return defaultLink(tokens, i, o, e, self)
 }
 
+// ---------- i18n: tables and tr() live in i18n.js (a classic script, loaded before this module)
+const i18n = window.i18n, tr = i18n.t
+
 // ---------- tiny DOM kit
 const $ = s => document.querySelector(s)
 const h = (tag, attrs = {}, ...kids) => {
@@ -32,8 +35,9 @@ const btn = (iconName, label, onclick, cls = 'ghost icon') =>
   h('button', { type: 'button', class: 'btn ' + cls, title: label, 'aria-label': label, onclick }, icon(iconName))
 const options = (list, value) => list.map(([v, label]) => h('option', { value: v, selected: v === (value ?? '') }, label))
 const qs = o => { const p = new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null)); return p.size ? '?' + p : '' }
-const ago = t => { const s = (Date.now() - new Date(t)) / 1e3; return s < 60 ? 'now' : s < 3600 ? `${s / 60 | 0}m` : s < 86400 ? `${s / 3600 | 0}h` : `${s / 86400 | 0}d` }
-const time = t => h('time', { 'data-time': t, datetime: t, title: new Date(t).toLocaleString() }, ago(t))
+const ago = t => { const s = (Date.now() - new Date(t)) / 1e3; return s < 60 ? tr('ago.now') : s < 3600 ? tr('ago.m', { n: s / 60 | 0 }) : s < 86400 ? tr('ago.h', { n: s / 3600 | 0 }) : tr('ago.d', { n: s / 86400 | 0 }) }
+const when = t => new Date(t).toLocaleString(i18n.locale)
+const time = t => h('time', { 'data-time': t, datetime: t, title: when(t) }, ago(t))
 const store = { get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v) } catch {} } }
 // Repo, PR and issue links on the Forgejo (git.borodutch.com) or GitHub web UI
 const FORGE = /^https?:\/\/(?:git\.borodutch\.com|github\.com)\/([^/]+\/[^/#?]+?)(?:\.git)?(?:\/(?:pulls?|issues)\/(\d+))?(?=[/#?]|$)/
@@ -61,7 +65,7 @@ async function api(method, url, body) {
   return data
 }
 
-const S = { me: null, board: null, cols: new Map(), cards: new Map(), gen: 0, tab: 'columns', newKind: 'agent',
+const S = { me: null, board: null, cols: new Map(), cards: new Map(), gen: 0, tab: 'columns', newKind: 'agent', live: 'connecting', auth: null,
   f: Object.fromEntries(['q', 'project', 'assignee'].map(k => [k, new URLSearchParams(location.search).get(k) || ''])) }
 
 // ---------- people & projects
@@ -69,9 +73,9 @@ const userKind = name => S.board?.users.find(u => u.name === name)?.kind
 const project = name => S.board.projects.find(p => p.name === name)
 const hue = name => [...name].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7)
 const avatar = (name, kind = userKind(name)) => kind === 'agent'
-  ? h('span', { class: 'avatar agent', title: name + ' (agent)' }, icon('bot'))
+  ? h('span', { class: 'avatar agent', title: tr('agent.title', { name }) }, icon('bot'))
   : h('span', { class: 'avatar', style: { '--h': `hsl(${hue(name)} 45% 38%)` }, title: name }, name[0].toUpperCase())
-const who = name => name ? h('span', { class: 'who' }, avatar(name), name) : h('span', { class: 'who faint' }, 'someone')
+const who = name => name ? h('span', { class: 'who' }, avatar(name), name) : h('span', { class: 'who faint' }, tr('someone'))
 const flair = name => { const p = project(name); return p && h('span', { class: 'flair', style: { '--c': p.color } }, p.name) }
 const projectsOf = t => t.projects ?? (t.project ? [t.project] : [])
 
@@ -94,7 +98,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) atte
 async function start() {
   try { S.me = await api('GET', '/me') } catch (e) { return showAuth(e.data?.setup) }
   $('#app').hidden = false
-  $('#btn-logout').title = `Sign out ${S.me.name}`
+  relabel()
   $('#f-q').value = S.f.q
   connect()
   await loadBoard()
@@ -103,10 +107,9 @@ async function start() {
 }
 function showAuth(setup) {
   const f = $('#auth'), el = f.elements, token = new URLSearchParams(location.search).get('setup')
-  f.hidden = false
+  f.hidden = false; S.auth = { setup }
+  relabel()
   el.name.hidden = !setup; el.name.required = !!setup
-  f.querySelector('button').textContent = setup ? 'Create owner account' : 'Sign in'
-  $('#auth-hint').textContent = setup ? (token ? 'First run: create the owner account.' : 'First run: open the setup link printed in the server log.') : ''
   f.onsubmit = async e => {
     e.preventDefault()
     try {
@@ -139,7 +142,7 @@ async function loadBoard() {
     const col = { slug: c.slug, offset: 0, done: false, loading: false, gen }
     col.count = h('span', { class: 'count' }, c.count)
     col.more = h('div', { class: 'more' }); col.more.col = col
-    col.cards = h('div', { class: 'cards',
+    col.cards = h('div', { class: 'cards', 'data-empty': tr('board.empty'),
       ondragover: e => { if (e.dataTransfer.types.includes('text/plain')) { e.preventDefault(); col.cards.classList.add('drop') } },
       ondragleave: e => { if (!col.cards.contains(e.relatedTarget)) col.cards.classList.remove('drop') },
       ondrop: e => drop(e, col) }, col.more)
@@ -170,7 +173,7 @@ function card(t) {
     h('div', { class: 'meta' }, h('span', { class: 'id' }, '#' + t.id), projectsOf(t).map(flair)),
     h('div', { class: 'title' }, t.title),
     h('div', { class: 'card-foot' }, t.assignee && who(t.assignee),
-      mine && h('span', { class: 'assignment-cue' }, 'Assigned to you'), time(t.updated_at)))
+      mine && h('span', { class: 'assignment-cue' }, tr('card.mine')), time(t.updated_at)))
   S.cards.set(t.id, { t, el })
   return el
 }
@@ -208,8 +211,8 @@ const refreshCounts = () => { clearTimeout(countsTimer); countsTimer = setTimeou
 }), 300) }
 
 function renderFilters() {
-  $('#f-project').replaceChildren(...options([['', 'All projects'], ['none', 'No project'], ...S.board.projects.map(x => [x.name, x.name])], S.f.project))
-  $('#f-assignee').replaceChildren(...options([['', 'Anyone'], ['none', 'Unassigned'], ...S.board.users.map(u => [u.name, u.name])], S.f.assignee))
+  $('#f-project').replaceChildren(...options([['', tr('filter.allProjects')], ['none', tr('filter.noProject')], ...S.board.projects.map(x => [x.name, x.name])], S.f.project))
+  $('#f-assignee').replaceChildren(...options([['', tr('filter.anyone')], ['none', tr('unassigned')], ...S.board.users.map(u => [u.name, u.name])], S.f.assignee))
 }
 function setFilter(k, v) {
   S.f[k] = v
@@ -222,12 +225,46 @@ $('#f-project').onchange = e => setFilter('project', e.target.value)
 $('#f-assignee').onchange = e => setFilter('assignee', e.target.value)
 setInterval(() => document.querySelectorAll('[data-time]').forEach(el => { el.textContent = ago(el.dataset.time) }), 60e3)
 
+// ---------- language: the picker cycles through i18n.LANGS; relabel() redraws everything already on screen.
+// Open dialogs keep their language until reopened, so a switch in another tab never eats a draft or a one-time API key.
+const setLive = state => { S.live = state; $('#live').classList[state === 'on' ? 'add' : 'remove']('on'); $('#live').title = tr('live.' + state) }
+function relabel() {
+  i18n.apply(document)
+  for (const b of [$('#btn-lang'), $('#btn-lang-auth')]) {
+    const label = tr('lang.label', { name: i18n.NAMES[i18n.lang] })
+    b.textContent = i18n.lang.toUpperCase(); b.title = label; b.setAttribute('aria-label', label)
+  }
+  showTheme()
+  $('#live').title = tr('live.' + S.live)
+  if (S.auth) {
+    const token = new URLSearchParams(location.search).get('setup')
+    $('#auth').querySelector('button').textContent = tr(S.auth.setup ? 'auth.create' : 'auth.signin')
+    $('#auth-hint').textContent = S.auth.setup ? tr(token ? 'auth.setup' : 'auth.setupLink') : ''
+  }
+  if (S.me) $('#btn-logout').title = tr('signout.name', { name: S.me.name })
+  if (S.board) {
+    renderFilters()
+    S.cols.forEach(c => c.cards.setAttribute('data-empty', tr('board.empty')))
+    S.cards.forEach(({ t: ticket, el }) => {
+      const fresh = card(ticket), focused = document.activeElement === el
+      fresh.className = el.className; fresh.classList.remove('flash'); el.replaceWith(fresh)
+      if (focused) fresh.focus()
+    })
+  }
+  document.querySelectorAll('[data-time]').forEach(el => { el.textContent = ago(el.dataset.time); el.title = when(el.dataset.time) })
+  const feed = $('#feed')
+  if (feed.loaded) { const evs = feed.events, top = feed.scrollTop; feed.events = []; feed.replaceChildren(); evs.forEach(ev => feedItem(ev, true)); feed.scrollTop = top }
+}
+const switchLang = () => { i18n.set(i18n.LANGS[(i18n.LANGS.indexOf(i18n.lang) + 1) % i18n.LANGS.length]); relabel() }
+$('#btn-lang').onclick = $('#btn-lang-auth').onclick = switchLang
+window.addEventListener('storage', e => { if (e.key === 'lang') { i18n.sync(); relabel() } }) // other tabs
+
 // ---------- realtime
 function connect() {
-  const es = new EventSource('/api/stream'), live = $('#live')
+  const es = new EventSource('/api/stream')
   let dropped = false
-  es.onopen = () => { live.classList.add('on'); live.title = 'Live'; if (dropped) { dropped = false; attempt(refreshIdentity)(); loadBoard(); refreshTicket() } }
-  es.onerror = () => { live.classList.remove('on'); live.title = 'Reconnecting…'; dropped = true; attempt(refreshIdentity)() }
+  es.onopen = () => { setLive('on'); if (dropped) { dropped = false; attempt(refreshIdentity)(); loadBoard(); refreshTicket() } }
+  es.onerror = () => { setLive('reconnecting'); dropped = true; attempt(refreshIdentity)() }
   es.onmessage = e => {
     const m = JSON.parse(e.data)
     if (m.type === 'meta') return loadBoard()
@@ -241,13 +278,15 @@ function connect() {
 
 // ---------- events (feed + timeline)
 const EVENTS = {
-  created: ['plus', () => 'created'],
-  comment: ['message-square', () => 'commented'],
-  moved: ['arrow-right', ev => ['moved to ', h('b', {}, ev.body.split(' → ').pop())]],
-  assigned: ['user', ev => ev.body ? ['assigned ', h('b', {}, ev.body)] : 'unassigned'],
-  edited: ['pencil', ev => 'edited ' + ev.body],
-  deleted: ['trash-2', ev => ['deleted ', h('b', {}, ev.body)]],
+  created: ['plus', () => tr('ev.created')],
+  comment: ['message-square', () => tr('ev.comment')],
+  moved: ['arrow-right', ev => [tr('ev.moved'), h('b', {}, ev.body.split(' → ').pop())]],
+  assigned: ['user', ev => ev.body ? [tr('ev.assigned'), h('b', {}, ev.body)] : tr('ev.unassigned')],
+  edited: ['pencil', ev => tr('ev.edited', { what: ev.body.split(', ').map(fieldName).join(', ') })],
+  deleted: ['trash-2', ev => [tr('ev.deleted'), h('b', {}, ev.body)]],
 }
+// The server names edited fields in English; unknown names pass through.
+const fieldName = f => { const key = 'field.' + f, s = tr(key); return s === key ? f : s }
 const describe = ev => (EVENTS[ev.type] || ['activity', () => ev.type])[1](ev)
 // One-line plain-text preview of a markdown comment.
 const plain = src => src.replace(/!?\[([^\]]*)\]\(\/files\/[^)]*\)/g, '📎 $1').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
@@ -256,15 +295,15 @@ function feedItem(ev, append) {
   const feed = $('#feed'); if (!feed.loaded) return
   const li = h('li', { onclick: () => ev.ticket_id && (location.hash = ev.ticket_id) },
     ev.user ? avatar(ev.user, ev.user_kind) : h('span'),
-    h('div', { class: 'meta' }, h('span', { class: 'what' }, h('b', {}, ev.user || 'someone'), ' ', describe(ev),
+    h('div', { class: 'meta' }, h('span', { class: 'what' }, h('b', {}, ev.user || tr('someone')), ' ', describe(ev),
       ev.ticket_id && [' ', h('b', {}, '#' + ev.ticket_id)]), h('span', { class: 'grow' }), time(ev.created_at)),
     ev.ticket_title && h('div', { class: 'snippet' }, ev.type === 'comment' ? plain(ev.body) : ev.ticket_title))
-  append ? feed.append(li) : feed.prepend(li)
-  while (feed.children.length > 300) feed.lastChild.remove()
+  append ? (feed.append(li), feed.events.push(ev)) : (feed.prepend(li), feed.events.unshift(ev))
+  while (feed.children.length > 300) feed.lastChild.remove(), feed.events.pop()
 }
 async function toggleActivity() {
   const a = $('#activity'), open = a.classList.toggle('open'); store.set('activity', open ? '1' : '0')
-  if (open && !$('#feed').loaded) { const evs = await api('GET', '/events?limit=100'); $('#feed').loaded = true; evs.reverse().forEach(ev => feedItem(ev, true)) }
+  if (open && !$('#feed').loaded) { const evs = await api('GET', '/events?limit=100'); Object.assign($('#feed'), { loaded: true, events: [] }); evs.reverse().forEach(ev => feedItem(ev, true)) }
 }
 $('#btn-activity').onclick = $('#btn-activity-close').onclick = attempt(toggleActivity)
 
@@ -287,11 +326,11 @@ function composer({ value = '', placeholder, rows = 3, label, iconName = 'send',
   const remove = item => { item.chip.remove(); const i = pending.indexOf(item); if (i >= 0) pending.splice(i, 1) }
   const add = file => {
     const chip = h('div', { class: 'chip loading' }, file.type.startsWith('image/') ? h('img', { src: URL.createObjectURL(file), alt: '' }) : icon('file-text'),
-      h('span', { class: 'name' }, file.name || 'file'))
+      h('span', { class: 'name' }, file.name || tr('file')))
     const item = { chip }
     item.done = api('POST', '/files?name=' + encodeURIComponent(file.name || 'file'), file)
       .then(r => { item.file = r; chip.classList.remove('loading') }, e => { remove(item); toast(`${file.name}: ${e.message}`) })
-    chip.append(btn('x', 'Remove ' + (file.name || 'file'), () => remove(item), 'ghost icon sm'))
+    chip.append(btn('x', tr('file.remove', { name: file.name || tr('file') }), () => remove(item), 'ghost icon sm'))
     pending.push(item); tray.append(chip)
   }
   const addAll = files => [...files].forEach(add)
@@ -315,8 +354,8 @@ function composer({ value = '', placeholder, rows = 3, label, iconName = 'send',
     ondragover: e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); el.classList.add('over') } },
     ondragleave: e => { if (!el.contains(e.relatedTarget)) el.classList.remove('over') },
     ondrop: e => { el.classList.remove('over'); if (e.dataTransfer.files.length) { e.preventDefault(); e.stopPropagation(); addAll(e.dataTransfer.files) } } },
-    ta, tray, h('div', { class: 'bar' }, input, btn('paperclip', 'Attach files', () => input.click()), h('span', { class: 'faint hint' }, '⌘↵'),
-      h('span', { class: 'grow' }), onCancel && h('button', { type: 'button', class: 'btn ghost', onclick: onCancel }, 'Cancel'),
+    ta, tray, h('div', { class: 'bar' }, input, btn('paperclip', tr('file.attach'), () => input.click()), h('span', { class: 'faint hint' }, '⌘↵'),
+      h('span', { class: 'grow' }), onCancel && h('button', { type: 'button', class: 'btn ghost', onclick: onCancel }, tr('cancel')),
       h('button', { type: 'button', class: 'btn primary', onclick: submit }, icon(iconName), label)))
   return { el, ta }
 }
@@ -331,18 +370,18 @@ function route() { const id = +location.hash.slice(1); id ? openTicket(id) : dlg
 const field = (label, ...kids) => h('label', { class: 'field' }, h('span', {}, label), ...kids)
 const selects = (t, onchange) => ({
   column: h('select', { name: 'column', onchange }, options(S.board.columns.map(c => [c.slug, c.name]), t.column)),
-  assignee: h('select', { name: 'assignee', onchange }, options([['', 'Unassigned'], ...S.board.users.map(u => [u.name, (u.kind === 'agent' ? '◆ ' : '') + u.name])], t.assignee)),
+  assignee: h('select', { name: 'assignee', onchange }, options([['', tr('unassigned')], ...S.board.users.map(u => [u.name, (u.kind === 'agent' ? '◆ ' : '') + u.name])], t.assignee)),
 })
 // A ticket's projects: a flair per project with a remove button, then a picker that adds one. A div, not a <label>:
 // a label would forward clicks on its text to the first remove button.
 function projectPicker(list, onchange) {
-  const el = h('div', { class: 'field' }, h('span', {}, 'Projects')), box = h('div', { class: 'projects' })
+  const el = h('div', { class: 'field' }, h('span', {}, tr('ticket.projects'))), box = h('div', { class: 'projects' })
   let pick
   const draw = () => {
-    pick = h('select', { 'aria-label': 'Add a project', onchange: e => e.target.value && update([...list, e.target.value]) },
-      options([['', list.length ? 'Add a project…' : 'None'], ...S.board.projects.filter(p => !list.includes(p.name)).map(p => [p.name, p.name])], ''))
+    pick = h('select', { 'aria-label': tr('ticket.addProject'), onchange: e => e.target.value && update([...list, e.target.value]) },
+      options([['', list.length ? tr('ticket.addProjectOption') : tr('ticket.noProjects')], ...S.board.projects.filter(p => !list.includes(p.name)).map(p => [p.name, p.name])], ''))
     box.replaceChildren(...list.map(name => h('span', { class: 'project' }, flair(name) ?? name,
-      btn('x', 'Remove ' + name, () => update(list.filter(n => n !== name)), 'ghost icon sm'))), pick)
+      btn('x', tr('file.remove', { name }), () => update(list.filter(n => n !== name)), 'ghost icon sm'))), pick)
   }
   const update = next => { list = next; draw(); onchange(next) }
   draw(); el.append(box)
@@ -357,19 +396,19 @@ async function openTicket(id) {
   const patch = async body => upsert(await api('PATCH', '/tickets/' + id, body))
   const sel = selects(t, attempt(e => patch({ [e.target.name]: e.target.value || null })))
   const projects = projectPicker(projectsOf(t), attempt(next => patch({ projects: next })))
-  const title = h('input', { class: 'title-input', 'aria-label': 'Title', onchange: attempt(e => e.target.value.trim() && patch({ title: e.target.value.trim() })) })
+  const title = h('input', { class: 'title-input', 'aria-label': tr('ticket.title'), onchange: attempt(e => e.target.value.trim() && patch({ title: e.target.value.trim() })) })
   const pill = h('span', { class: 'pill' }), createdBy = h('div', { class: 'dim' }), repo = h('div')
   projects.el.append(repo)
   const desc = h('div'), linkList = h('div', { class: 'links' }), timeline = h('div', { class: 'timeline' })
   let editing = false, seen = null
-  const showDesc = () => desc.replaceChildren(h('div', { class: 'desc' }, mdEl(t.body || '_No description yet._')))
+  const showDesc = () => desc.replaceChildren(h('div', { class: 'desc' }, mdEl(t.body || tr('ticket.noDescription'))))
   const editDesc = () => {
     editing = true
-    const c = composer({ value: t.body, rows: 10, label: 'Save', iconName: 'check', placeholder: 'Description (markdown)',
+    const c = composer({ value: t.body, rows: 10, label: tr('ticket.save'), iconName: 'check', placeholder: tr('ticket.descriptionPlaceholder'),
       onSubmit: async text => { await patch({ body: text }); editing = false; refreshTicket() }, onCancel: () => { editing = false; showDesc() } })
     desc.replaceChildren(c.el); c.ta.focus()
   }
-  const linkAdd = h('input', { placeholder: 'Add link (repo, PR, doc)…', type: 'url' })
+  const linkAdd = h('input', { placeholder: tr('ticket.linkPlaceholder'), type: 'url' })
   linkAdd.onkeydown = attempt(async e => { if (e.key === 'Enter' && linkAdd.value.trim()) { await patch({ links: [...t.links, linkAdd.value.trim()] }); linkAdd.value = '' } })
   // Redraws everything the user isn't touching, so realtime updates never eat a draft.
   const render = fresh => {
@@ -377,32 +416,32 @@ async function openTicket(id) {
     if (title !== document.activeElement || title.value === title.dataset.was) title.value = title.dataset.was = t.title
     Object.values(sel).forEach(s => { if (s !== document.activeElement) s.value = t[s.name] || '' })
     pill.textContent = S.board.columns.find(c => c.slug === t.column)?.name ?? t.column
-    createdBy.replaceChildren(who(t.created_by), h('div', { class: 'faint' }, 'created ', time(t.created_at), ' · updated ', time(t.updated_at)))
+    createdBy.replaceChildren(who(t.created_by), h('div', { class: 'faint' }, tr('ticket.created'), time(t.created_at), tr('ticket.updated'), time(t.updated_at)))
     projects.set(projectsOf(t))
     repo.replaceChildren(...[...new Set(projectsOf(t).map(n => project(n)?.repo).filter(Boolean))].map(r =>
       h('a', { class: 'link', href: r, target: '_blank', rel: 'noopener noreferrer' }, icon('folder-git-2'), shortLink(r))))
     if (!editing) showDesc()
     linkList.replaceChildren(...t.links.map((u, i) => h('div', { class: 'link' }, icon(linkIcon(u)), h('a', { href: u, target: '_blank', rel: 'noopener noreferrer', title: u }, shortLink(u)),
-      btn('x', 'Remove link', attempt(() => patch({ links: t.links.filter((_, j) => j !== i) })), 'ghost icon sm'))))
+      btn('x', tr('ticket.removeLink'), attempt(() => patch({ links: t.links.filter((_, j) => j !== i) })), 'ghost icon sm'))))
     const fresh_ = ev => seen && !seen.has(ev.id) ? ' enter' : '' // animate only what arrived since the last render
     timeline.replaceChildren(...t.events.map(ev => ev.type === 'comment'
       ? h('div', { class: 'comment' + fresh_(ev) }, h('div', { class: 'meta' }, who(ev.user), time(ev.created_at)), mdEl(ev.body))
-      : h('div', { class: 'ev' + fresh_(ev) }, icon(EVENTS[ev.type]?.[0] || 'activity'), h('b', {}, ev.user || 'someone'), h('span', {}, describe(ev)), time(ev.created_at))))
+      : h('div', { class: 'ev' + fresh_(ev) }, icon(EVENTS[ev.type]?.[0] || 'activity'), h('b', {}, ev.user || tr('someone')), h('span', {}, describe(ev)), time(ev.created_at))))
     seen = new Set(t.events.map(ev => ev.id))
   }
-  const comment = composer({ placeholder: 'Write a comment… (markdown, paste or drop files)', label: 'Comment',
+  const comment = composer({ placeholder: tr('ticket.commentPlaceholder'), label: tr('ticket.comment'),
     onSubmit: text => api('POST', `/tickets/${id}/comments`, { body: text }) })
   render(t)
   dlg.replaceChildren(
     h('div', { class: 'dlg-top' }, h('span', { class: 'id' }, '#' + id), pill, h('span', { class: 'grow' }),
-      btn('trash-2', 'Delete ticket', attempt(async () => { if (confirm(`Delete #${id} “${t.title}”?`)) await api('DELETE', '/tickets/' + id) }), 'ghost icon danger'),
-      btn('x', 'Close', () => dlg.close())),
+      btn('trash-2', tr('ticket.delete'), attempt(async () => { if (confirm(tr('ticket.deleteConfirm', { id, title: t.title }))) await api('DELETE', '/tickets/' + id) }), 'ghost icon danger'),
+      btn('x', tr('close'), () => dlg.close())),
     h('div', { class: 'dlg-body' }, title, h('div', { class: 'ticket-grid' },
       h('div', { class: 'ticket-main' },
-        h('div', { class: 'section-head' }, 'Description', btn('pencil', 'Edit description', editDesc, 'ghost icon sm')), desc,
-        h('div', { class: 'section-head' }, 'Activity'), timeline, comment.el),
-      h('div', { class: 'side' }, field('Column', sel.column), projects.el, field('Assignee', sel.assignee),
-        h('div', { class: 'field' }, h('span', {}, 'Links'), linkList, linkAdd), h('div', { class: 'field' }, h('span', {}, 'Created by'), createdBy)))))
+        h('div', { class: 'section-head' }, tr('ticket.description'), btn('pencil', tr('ticket.editDescription'), editDesc, 'ghost icon sm')), desc,
+        h('div', { class: 'section-head' }, tr('activity')), timeline, comment.el),
+      h('div', { class: 'side' }, field(tr('ticket.column'), sel.column), projects.el, field(tr('ticket.assignee'), sel.assignee),
+        h('div', { class: 'field' }, h('span', {}, tr('ticket.links')), linkList, linkAdd), h('div', { class: 'field' }, h('span', {}, tr('ticket.createdBy')), createdBy)))))
   dlg.refresh = async () => { const fresh = await api('GET', '/tickets/' + id); if (openId === id) render(fresh) }
   if (!dlg.open) dlg.showModal()
 }
@@ -410,17 +449,17 @@ function refreshTicket() { if (openId && dlg.refresh) attempt(dlg.refresh)() }
 
 $('#btn-new').onclick = () => {
   openId = null
-  const title = h('input', { class: 'title-input', placeholder: 'Ticket title', 'aria-label': 'Title' })
+  const title = h('input', { class: 'title-input', placeholder: tr('new.title'), 'aria-label': tr('ticket.title') })
   const sel = selects({ column: S.board.columns[0]?.slug, assignee: S.f.assignee !== 'none' ? S.f.assignee : '' })
   const projects = projectPicker(S.f.project && S.f.project !== 'none' ? [S.f.project] : [], () => {})
-  const c = composer({ rows: 6, label: 'Create', iconName: 'plus', placeholder: 'Description (markdown, paste or drop files)',
+  const c = composer({ rows: 6, label: tr('new.create'), iconName: 'plus', placeholder: tr('new.descriptionPlaceholder'),
     onSubmit: async body => {
-      if (!title.value.trim()) { title.focus(); throw new Error('Title is required') }
-      const t = await api('POST', '/tickets', { title: title.value.trim(), body, column: sel.column.value, projects: projects.get(), assignee: sel.assignee.value || null })
-      upsert(t, true); location.hash = t.id
+      if (!title.value.trim()) { title.focus(); throw new Error(tr('new.titleRequired')) }
+      const made = await api('POST', '/tickets', { title: title.value.trim(), body, column: sel.column.value, projects: projects.get(), assignee: sel.assignee.value || null })
+      upsert(made, true); location.hash = made.id
     }, onCancel: () => dlg.close() })
-  dlg.replaceChildren(h('div', { class: 'dlg-top' }, h('b', {}, 'New ticket'), h('span', { class: 'grow' }), btn('x', 'Close', () => dlg.close())),
-    h('div', { class: 'dlg-body ticket-main' }, title, h('div', { class: 'row' }, field('Column', sel.column), projects.el, field('Assignee', sel.assignee)), c.el))
+  dlg.replaceChildren(h('div', { class: 'dlg-top' }, h('b', {}, tr('new.heading')), h('span', { class: 'grow' }), btn('x', tr('close'), () => dlg.close())),
+    h('div', { class: 'dlg-body ticket-main' }, title, h('div', { class: 'row' }, field(tr('ticket.column'), sel.column), projects.el, field(tr('ticket.assignee'), sel.assignee)), c.el))
   dlg.showModal(); title.focus()
 }
 
@@ -432,9 +471,9 @@ $('#btn-logout').onclick = attempt(async () => { await api('POST', '/logout'); a
 
 // ---------- theme: system → opposite of the OS → same as the OS → system, so the first click always changes the page
 // (theme.js applies it before first paint; an empty saved value means follow the OS)
-const THEMES = { '': ['sun-moon', 'Theme: system'], light: ['sun', 'Theme: light'], dark: ['moon', 'Theme: dark'] }
+const THEMES = { '': ['sun-moon', 'theme.system'], light: ['sun', 'theme.light'], dark: ['moon', 'theme.dark'] }
 const showTheme = () => {
-  const [name, label] = THEMES[store.get('theme') || ''] || THEMES['']
+  const [name, key] = THEMES[store.get('theme') || ''] || THEMES[''], label = tr(key)
   Object.assign($('#btn-theme'), { title: label, ariaLabel: label }); $('#btn-theme').replaceChildren(icon(name))
 }
 const syncTheme = () => { window.applyTheme(); showTheme() }
@@ -451,57 +490,57 @@ const randomColor = () => '#' + [0, 0, 0].map(() => (96 + Math.random() * 144 | 
 async function renderSettings(keyNotice) {
   const [board, users] = await Promise.all([api('GET', '/board'), api('GET', '/users')])
   const act = fn => attempt(async (...a) => { await fn(...a); await renderSettings() })
-  const addForm = (onsubmit, ...fields) => h('form', { class: 'add', onsubmit: e => { e.preventDefault(); onsubmit() } }, ...fields, h('button', { class: 'btn primary' }, icon('plus'), 'Add'))
+  const addForm = (onsubmit, ...fields) => h('form', { class: 'add', onsubmit: e => { e.preventDefault(); onsubmit() } }, ...fields, h('button', { class: 'btn primary' }, icon('plus'), tr('settings.add')))
   const tab = (key, iconName, label) => h('button', { type: 'button', class: 'btn' + (S.tab === key ? ' on' : ''), onclick: () => { S.tab = key; renderSettings() } }, icon(iconName), label)
   const enc = encodeURIComponent
   let body
   if (S.tab === 'columns') {
-    const name = h('input', { placeholder: 'New column name', required: true })
+    const name = h('input', { placeholder: tr('settings.newColumn'), required: true })
     body = [h('div', { class: 'list' }, board.columns.map((c, i) => h('div', { class: 'item' },
-      h('input', { class: 'ghost-input grow', value: c.name, 'aria-label': 'Column name', onchange: act(e => api('PATCH', '/columns/' + c.slug, { name: e.target.value })) }),
+      h('input', { class: 'ghost-input grow', value: c.name, 'aria-label': tr('settings.columnName'), onchange: act(e => api('PATCH', '/columns/' + c.slug, { name: e.target.value })) }),
       h('span', { class: 'count' }, c.count),
       h('div', { class: 'actions' },
-        btn('chevron-left', 'Move left', act(() => api('PATCH', '/columns/' + c.slug, { index: i - 1 })), 'ghost icon sm'),
-        btn('chevron-right', 'Move right', act(() => api('PATCH', '/columns/' + c.slug, { index: i + 1 })), 'ghost icon sm'),
-        btn('trash-2', 'Delete column', act(() => api('DELETE', '/columns/' + c.slug)), 'ghost icon sm danger'))))),
+        btn('chevron-left', tr('settings.moveLeft'), act(() => api('PATCH', '/columns/' + c.slug, { index: i - 1 })), 'ghost icon sm'),
+        btn('chevron-right', tr('settings.moveRight'), act(() => api('PATCH', '/columns/' + c.slug, { index: i + 1 })), 'ghost icon sm'),
+        btn('trash-2', tr('settings.deleteColumn'), act(() => api('DELETE', '/columns/' + c.slug)), 'ghost icon sm danger'))))),
       addForm(act(() => api('POST', '/columns', { name: name.value })), name)]
   } else if (S.tab === 'projects') {
-    const name = h('input', { placeholder: 'New project name', required: true })
+    const name = h('input', { placeholder: tr('settings.newProject'), required: true })
     const repoUrl = v => v.trim() ? v.trim().replace(/^(?!https?:\/\/)/, 'https://') : null
     body = [h('div', { class: 'list' }, board.projects.map(p => h('div', { class: 'item' },
-      h('input', { type: 'color', class: 'swatch', value: p.color, 'aria-label': 'Color', onchange: act(e => api('PATCH', '/projects/' + enc(p.name), { color: e.target.value })) }),
-      h('input', { class: 'ghost-input', value: p.name, size: 14, 'aria-label': 'Project name', onchange: act(e => api('PATCH', '/projects/' + enc(p.name), { name: e.target.value })) }),
-      h('input', { class: 'ghost-input grow', value: p.repo, placeholder: 'git.borodutch.com/owner/repo', 'aria-label': 'Repository URL',
+      h('input', { type: 'color', class: 'swatch', value: p.color, 'aria-label': tr('settings.color'), onchange: act(e => api('PATCH', '/projects/' + enc(p.name), { color: e.target.value })) }),
+      h('input', { class: 'ghost-input', value: p.name, size: 14, 'aria-label': tr('settings.projectName'), onchange: act(e => api('PATCH', '/projects/' + enc(p.name), { name: e.target.value })) }),
+      h('input', { class: 'ghost-input grow', value: p.repo, placeholder: 'git.borodutch.com/owner/repo', 'aria-label': tr('settings.repoUrl'),
         onchange: act(e => api('PATCH', '/projects/' + enc(p.name), { repo: repoUrl(e.target.value) })) }),
-      h('div', { class: 'actions' }, btn('trash-2', 'Delete project', act(() => confirm(`Delete project ${p.name}? Its tickets stay.`) && api('DELETE', '/projects/' + enc(p.name))), 'ghost icon sm danger'))))),
+      h('div', { class: 'actions' }, btn('trash-2', tr('settings.deleteProject'), act(() => confirm(tr('settings.deleteProjectConfirm', { name: p.name })) && api('DELETE', '/projects/' + enc(p.name))), 'ghost icon sm danger'))))),
       addForm(act(() => api('POST', '/projects', { name: name.value, color: randomColor() })), name)]
   } else {
     const agent = S.newKind === 'agent'
-    const name = h('input', { placeholder: agent ? 'agent-name' : 'username', required: true, pattern: '[\\w.\\-]+', title: 'letters, digits, _ . -' })
-    const email = h('input', { type: 'email', placeholder: 'email', required: true }), password = h('input', { type: 'password', placeholder: 'password (8+)', minlength: 8, required: true })
+    const name = h('input', { placeholder: tr(agent ? 'settings.agentName' : 'settings.username'), required: true, pattern: '[\\w.\\-]+', title: tr('settings.namePattern') })
+    const email = h('input', { type: 'email', placeholder: tr('settings.email'), required: true }), password = h('input', { type: 'password', placeholder: tr('settings.password'), minlength: 8, required: true })
     const showKey = (n, key) => renderSettings(h('div', { class: 'keybox' }, icon('key-round'),
-      h('div', { class: 'grow' }, h('div', { class: 'dim' }, `API key for ${n}, shown once:`), h('code', {}, key)), btn('copy', 'Copy key', () => copy(key))))
+      h('div', { class: 'grow' }, h('div', { class: 'dim' }, tr('settings.keyShown', { name: n })), h('code', {}, key)), btn('copy', tr('settings.copyKey'), () => copy(key))))
     body = [keyNotice, h('div', { class: 'list' }, users.map(u => h('div', { class: 'item' },
-      h('span', { class: 'who grow' }, avatar(u.name, u.kind), u.name, h('span', { class: 'faint' }, u.email || (u.has_key ? 'API key' : ''))),
+      h('span', { class: 'who grow' }, avatar(u.name, u.kind), u.name, h('span', { class: 'faint' }, u.email || (u.has_key ? tr('settings.apiKey') : ''))),
       h('div', { class: 'actions' },
-        btn('key-round', 'New API key', attempt(async () => confirm(`Issue a new API key for ${u.name}? The old one stops working immediately.`) && showKey(u.name, (await api('POST', `/users/${enc(u.name)}/key`)).key)), 'ghost icon sm'),
-        u.name !== S.me.name && btn('trash-2', 'Delete user', act(() => confirm(`Delete ${u.name}?`) && api('DELETE', '/users/' + enc(u.name))), 'ghost icon sm danger'))))),
-      h('div', { class: 'tabs kind' }, ...[['agent', 'bot', 'Agent'], ['human', 'user', 'Human']].map(([k, i, l]) =>
+        btn('key-round', tr('settings.newKey'), attempt(async () => confirm(tr('settings.newKeyConfirm', { name: u.name })) && showKey(u.name, (await api('POST', `/users/${enc(u.name)}/key`)).key)), 'ghost icon sm'),
+        u.name !== S.me.name && btn('trash-2', tr('settings.deleteUser'), act(() => confirm(tr('settings.deleteUserConfirm', { name: u.name })) && api('DELETE', '/users/' + enc(u.name))), 'ghost icon sm danger'))))),
+      h('div', { class: 'tabs kind' }, ...[['agent', 'bot', tr('settings.agent')], ['human', 'user', tr('settings.human')]].map(([k, i, l]) =>
         h('button', { type: 'button', class: 'btn' + (S.newKind === k ? ' on' : ''), onclick: () => { S.newKind = k; renderSettings() } }, icon(i), l))),
       agent
         ? addForm(attempt(async () => showKey(name.value, (await api('POST', '/users', { kind: 'agent', name: name.value })).key)), name)
         : addForm(act(() => api('POST', '/users', { kind: 'human', name: name.value, email: email.value, password: password.value })), name, email, password)]
   }
   sdlg.replaceChildren(
-    h('div', { class: 'dlg-top' }, h('div', { class: 'tabs' }, tab('columns', 'columns-3', 'Columns'), tab('projects', 'folder-git-2', 'Projects'), tab('people', 'users', 'People')),
-      h('span', { class: 'grow' }), btn('x', 'Close', () => sdlg.close())),
+    h('div', { class: 'dlg-top' }, h('div', { class: 'tabs' }, tab('columns', 'columns-3', tr('settings.columns')), tab('projects', 'folder-git-2', tr('settings.projects')), tab('people', 'users', tr('settings.people'))),
+      h('span', { class: 'grow' }), btn('x', tr('close'), () => sdlg.close())),
     h('div', { class: 'dlg-body' }, body,
-      h('p', { class: 'faint footnote' }, 'Agents read the API docs at ', h('a', { href: '/api', target: '_blank' }, location.origin + '/api'))))
+      h('p', { class: 'faint footnote' }, tr('settings.footnote'), h('a', { href: '/api', target: '_blank' }, location.origin + '/api'))))
 }
 function copy(text) {
-  if (navigator.clipboard) return navigator.clipboard.writeText(text).then(() => toast('Copied', false), () => toast('Copy failed; select the key instead'))
+  if (navigator.clipboard) return navigator.clipboard.writeText(text).then(() => toast(tr('copy.done'), false), () => toast(tr('copy.failed')))
   const r = document.createRange(); r.selectNodeContents(sdlg.querySelector('.keybox code')); getSelection().removeAllRanges(); getSelection().addRange(r)
-  toast(document.execCommand('copy') ? 'Copied' : 'Select the key and copy it', false)
+  toast(document.execCommand('copy') ? tr('copy.done') : tr('copy.manual'), false)
 }
 
 start()

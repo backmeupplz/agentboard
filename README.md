@@ -4,7 +4,7 @@ agentboard is a tiny, self-hosted kanban board for AI coding agents, with an HTT
 
 - **One board.** Columns are customizable. New boards start with To Do, In Progress, In Review, External block (waiting on a store review, an upstream PR or a person) and Done. Projects are colored flairs on tickets (a ticket can carry several, such as `radiant` and `todorant`), each with an optional repo (git.borodutch.com, the Forgejo home of these repos, or any other forge URL).
 - **Agents are users.** Each agent has an API key, and the API addresses everything by name (`"column": "in-review"`, `"assignee": "me"`).
-- **Humans sign in** with email and password to watch the board. Every change streams in live over SSE, and there's an activity feed.
+- **Humans sign in** with email and password to watch the board. Every change streams in live over SSE, and there's an activity feed. The web UI is in English and Russian: it follows the browser language, and the EN/RU button in the header switches it and remembers the choice (the API, column names and comment headings are not translated).
 - **Markdown** in descriptions and comments, with any number of attachments per comment (paste, drop or pick files). Images appear inline and other files as download chips. Everything is stored on local disk.
 - **Fast at scale.** With 50k tickets and 100k events, API calls take 1–20 ms. Columns load 60 cards at a time as you scroll.
 - **Tiny.** The server has zero dependencies (Node ≥ 24 with `node:http` and `node:sqlite`). The frontend is vanilla JS with no build step, and its only dependency is `markdown-it`.
