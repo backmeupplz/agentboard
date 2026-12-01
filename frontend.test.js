@@ -43,7 +43,7 @@ function app({ storageFails = false, languages = ['en-US'], stored = {} } = {}) 
   })
   // Only replace browser-only import and automatic startup; all app logic is unchanged.
   vm.runInContext(i18nSource, context) // a classic script in the page, loaded before the app module
-  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon, switchLang, describe, time, feedItem, i18n, loadBoard, api }', context)
+  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon, switchLang, describe, time, feedItem, i18n, loadBoard, api, renderSettings }', context)
   const api = context.app
   api.S.me = { id: 7, name: 'viewer' }; api.S.board = { projects: [], users: [] }
   api.S.f = { q: '', project: '', assignee: '' }
@@ -282,4 +282,20 @@ test('default columns show in Russian by slug, custom ones keep their names; ser
   const en = app()
   en.respond(401, { error: 'wrong email or password' })
   await assert.rejects(en.api('POST', '/login', {}), { message: 'wrong email or password' })
+})
+
+test('settings edit the real column name; a translated default name is shown beside it, never sent', async () => {
+  const a = app({ languages: ['ru'] }), sdlg = a.document.querySelector('#settings')
+  const columns = [{ slug: 'to-do', name: 'To Do', count: 1 }, { slug: 'backlog', name: 'Backlog', count: 0 }]
+  a.respond(200, Object.assign([], { columns, projects: [] })) // serves both GET /board and GET /users
+  a.S.tab = 'columns'
+  await a.renderSettings()
+  const find = (el, pred, out = []) => { if (el instanceof Element) { if (pred(el)) out.push(el); el.children.forEach(k => find(k, pred, out)) } return out }
+  const items = find(sdlg, el => el.className === 'item')
+  assert.equal(items.length, 2)
+  assert.deepEqual(items.map(i => i.children[0].value), ['To Do', 'Backlog'])
+  assert.deepEqual(items.map(i => find(i, el => el.className === 'faint').map(e => e.textContent)), [['К выполнению'], []])
+  const requests = a.requests.length
+  await items[0].children[0].dispatch('change', { target: { value: 'To Do' } })
+  assert.deepEqual(JSON.parse(a.requests[requests][1].body), { name: 'To Do' })
 })

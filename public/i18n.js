@@ -54,6 +54,9 @@
       'field.description': 'description',
       'field.links': 'links',
       'field.project': 'project',
+      'field.name': 'name',
+      'field.body': 'description',
+      'field.comment': 'comment',
       'file': 'file',
       'file.remove': 'Remove {name}',
       'file.attach': 'Attach files',
@@ -206,6 +209,9 @@
       'field.description': 'описание',
       'field.links': 'ссылки',
       'field.project': 'проект',
+      'field.name': 'название',
+      'field.body': 'описание',
+      'field.comment': 'комментарий',
       'file': 'файл',
       'file.remove': 'Убрать: {name}',
       'file.attach': 'Прикрепить файлы',
@@ -275,8 +281,8 @@
       'col.external-block': 'Внешняя блокировка',
       'col.done': 'Готово',
       'settings.columnShown': 'Отображается как «{name}»',
-      'err.required': 'Поле {field} обязательно',
-      'err.tooLong': 'Поле {field}: не длиннее {max} символов',
+      'err.required': 'Заполните поле «{field}»',
+      'err.tooLong': 'Поле «{field}»: не длиннее {max} символов',
       'err.unknownColumn': 'Неизвестная колонка «{name}»',
       'err.unknownProject': 'Неизвестный проект «{name}»',
       'err.projectNotFound': 'Проект «{name}» не найден',
@@ -336,7 +342,8 @@
   const COLUMNS = ['to-do', 'in-progress', 'in-review', 'external-block', 'done']
   const slugify = s => String(s).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') // as on the server
   const column = (slug, name = slug) => lang !== 'en' && COLUMNS.includes(slug) && own(STRINGS[lang], 'col.' + slug) ? STRINGS[lang]['col.' + slug] : name
-  // A column by its name alone (history events store names): its slug is derived from the name.
+  // A column by its name alone (history events store names): its slug is derived from the name, so a later column
+  // with a default slug (say one named "DONE") is shown under the default's translated name too.
   const columnName = name => column(slugify(name), name)
   // Known server error messages (server.js), matched whole; anything else is shown as the server wrote it.
   const ERRORS = [
