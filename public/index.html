@@ -18,7 +18,7 @@
   <input name="name" placeholder="Username" data-i18n-placeholder="auth.username" autocomplete="username" hidden>
   <input name="email" type="email" placeholder="Email" data-i18n-placeholder="auth.email" autocomplete="email" required>
   <input name="password" type="password" placeholder="Password" data-i18n-placeholder="auth.password" autocomplete="current-password" minlength="8" required>
-  <button class="btn primary">Sign in</button>
+  <button class="btn primary" data-i18n="auth.signin">Sign in</button>
   <button id="btn-lang-auth" type="button" class="btn ghost lang"></button>
   <p class="error" id="auth-error" role="alert"></p>
 </form>
@@ -30,13 +30,13 @@
     <select id="f-project" aria-label="Project filter" data-i18n-aria-label="filter.project"></select>
     <select id="f-assignee" aria-label="Assignee filter" data-i18n-aria-label="filter.assignee"></select>
     <span class="grow"></span>
-    <span id="live" title="Connecting…"></span>
+    <span id="live" title="Connecting…" data-i18n-title="live.connecting"></span>
     <button id="btn-new" class="btn primary"><svg class="i"><use href="/icons.svg#plus"/></svg><span data-i18n="new">New</span></button>
     <button id="btn-lang" type="button" class="btn ghost lang"></button>
-    <button id="btn-theme" class="btn ghost icon" title="Theme" aria-label="Theme"><svg class="i"><use href="/icons.svg#sun-moon"/></svg></button>
+    <button id="btn-theme" class="btn ghost icon" title="Theme: system" aria-label="Theme: system" data-i18n-title="theme.system" data-i18n-aria-label="theme.system"><svg class="i"><use href="/icons.svg#sun-moon"/></svg></button>
     <button id="btn-activity" class="btn ghost icon" title="Activity" aria-label="Activity" data-i18n-title="activity" data-i18n-aria-label="activity"><svg class="i"><use href="/icons.svg#activity"/></svg></button>
     <button id="btn-settings" class="btn ghost icon" title="Settings" aria-label="Settings" data-i18n-title="settings" data-i18n-aria-label="settings"><svg class="i"><use href="/icons.svg#settings"/></svg></button>
-    <button id="btn-logout" class="btn ghost icon" title="Sign out" aria-label="Sign out" data-i18n-aria-label="signout"><svg class="i"><use href="/icons.svg#log-out"/></svg></button>
+    <button id="btn-logout" class="btn ghost icon" title="Sign out" aria-label="Sign out" data-i18n-title="signout" data-i18n-aria-label="signout"><svg class="i"><use href="/icons.svg#log-out"/></svg></button>
   </header>
   <main>
     <div id="board"></div>

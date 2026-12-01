@@ -43,7 +43,7 @@ function app({ storageFails = false, languages = ['en-US'], stored = {} } = {}) 
   })
   // Only replace browser-only import and automatic startup; all app logic is unchanged.
   vm.runInContext(i18nSource, context) // a classic script in the page, loaded before the app module
-  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon, switchLang, describe, time, feedItem, i18n }', context)
+  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon, switchLang, describe, time, feedItem, i18n, loadBoard, api }', context)
   const api = context.app
   api.S.me = { id: 7, name: 'viewer' }; api.S.board = { projects: [], users: [] }
   api.S.f = { q: '', project: '', assignee: '' }
@@ -252,9 +252,34 @@ test('the sign-in form and the activity feed follow the language; an open settin
   settings.open = true; settings.append('API key, shown once')
   const requests = b.requests.length
   b.switchLang()
-  assert.deepEqual(feed.children.map(li => li.textContent.includes('переместил(а) в Done')), [true, false])
+  assert.deepEqual(feed.children.map(li => li.textContent.includes('переместил(а) в Готово')), [true, false])
   assert.match(feed.children[1].textContent, /viewer создал\(а\) #1/)
   assert.equal(feed.scrollTop, 40)
   assert.equal(settings.textContent, 'API key, shown once')
   assert.equal(b.requests.length, requests)
+})
+
+test('default columns show in Russian by slug, custom ones keep their names; server errors are translated', async () => {
+  const a = app({ languages: ['ru-RU'] }), board = a.document.querySelector('#board')
+  const columns = [{ slug: 'to-do', name: 'To Do', count: 1 }, { slug: 'backlog', name: 'Backlog', count: 0 }, { slug: 'done', name: 'Done', count: 2 }]
+  a.respond(200, { columns, projects: [], users: [] })
+  await a.loadBoard()
+  const heads = () => board.children.map(col => col.children[0].children[0].textContent)
+  assert.deepEqual(heads(), ['К выполнению', 'Backlog', 'Готово'])
+  assert.deepEqual(a.S.board.columns.map(c => [c.slug, c.name]), [['to-do', 'To Do'], ['backlog', 'Backlog'], ['done', 'Done']]) // data untouched
+  assert.equal(a.describe({ type: 'moved', body: 'In Progress → External block' })[1].textContent, 'Внешняя блокировка')
+  assert.equal(a.describe({ type: 'moved', body: 'To Do → Backlog' })[1].textContent, 'Backlog')
+  a.switchLang()
+  assert.deepEqual(heads(), ['To Do', 'Backlog', 'Done'])
+  assert.equal(a.describe({ type: 'moved', body: 'To Do → Done' })[1].textContent, 'Done')
+  a.switchLang()
+  assert.deepEqual(heads(), ['К выполнению', 'Backlog', 'Готово'])
+
+  a.respond(409, { error: 'ticket #42 is in "in-review", not "to-do"' })
+  await assert.rejects(a.api('PATCH', '/tickets/42', {}), { status: 409, message: 'Тикет #42 уже в колонке «На ревью», а не «К выполнению»' })
+  a.respond(500, { error: 'disk on fire' })
+  await assert.rejects(a.api('GET', '/x'), { message: 'disk on fire' })
+  const en = app()
+  en.respond(401, { error: 'wrong email or password' })
+  await assert.rejects(en.api('POST', '/login', {}), { message: 'wrong email or password' })
 })
