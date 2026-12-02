@@ -193,3 +193,97 @@ for (const width of [320, 1024]) {
     await expect(page.locator('#btn-new')).toHaveText('New')
   })
 }
+
+const longTicket = { ...ticket42, links: ['https://github.com/owner/repo/pull/78'], body: 'A description line.\n\n'.repeat(60) + '| a | b |\n|---|---|\n| ' + 'x'.repeat(80) + ' | ' + 'y'.repeat(80) + ' |',
+  events: [{ id: 1, type: 'comment', user, user_kind: 'agent', body: 'A comment', created_at: new Date().toISOString() }] }
+for (const width of [320, 390]) {
+  test('the ticket dialog is comfortable on a phone at ' + width + 'px', async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 700 })
+    await board(page, [longTicket])
+    await page.locator('.card').click()
+    const dlg = page.locator('#ticket'), close = dlg.locator('.dlg-top').getByRole('button', { name: 'Close' }), del = dlg.getByRole('button', { name: 'Delete ticket' })
+    await expect(close).toBeInViewport()
+    await page.screenshot({ path: info.outputPath('ticket-top.png') })
+    expect(await dlg.evaluate(d => { const r = d.getBoundingClientRect(); return [r.left, r.top, r.width, r.height] })).toEqual([0, 0, width, 700])
+    // Close is the only button in the top bar; Delete is at the very end.
+    await expect(dlg.locator('.dlg-top button')).toHaveCount(1)
+    await expect(del).not.toBeInViewport()
+    // The whole title is readable, and no field is small enough for iOS to zoom into.
+    expect(await dlg.locator('.title-input').evaluate(e => e.scrollHeight <= e.clientHeight + 1 && e.clientHeight > 40)).toBe(true)
+    await dlg.getByRole('button', { name: 'Edit description' }).click()
+    const sizes = await dlg.locator('input:not([hidden]), select, textarea').evaluateAll(els => els.map(e => parseFloat(getComputedStyle(e).fontSize)))
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(16)
+    const targets = await dlg.locator('button').evaluateAll(els => els.map(e => e.getBoundingClientRect()).map(r => Math.min(r.width, r.height)))
+    expect(Math.min(...targets)).toBeGreaterThanOrEqual(44)
+    await dlg.getByRole('button', { name: 'Cancel' }).click()
+    // Only up and down: nothing sticks out sideways, and Close stays on screen at the bottom.
+    const scroll = await dlg.evaluate(d => { d.scrollLeft = 999; d.scrollTop = d.scrollHeight; return { left: d.scrollLeft, top: d.scrollTop, fits: d.scrollWidth <= d.clientWidth } })
+    expect(scroll).toMatchObject({ left: 0, fits: true }); expect(scroll.top).toBeGreaterThan(0)
+    await expect(del).toBeInViewport()
+    await expect(close).toBeInViewport()
+    await page.screenshot({ path: info.outputPath('ticket-bottom.png') })
+    await close.click()
+    await expect(dlg).not.toBeVisible()
+  })
+}
+
+test('the ticket title saves one line on Enter and delete asks first', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1024, height: 900 })
+  await board(page, [longTicket])
+  await page.locator('.card').click()
+  await page.screenshot({ path: info.outputPath('ticket-desktop.png') })
+  const title = page.locator('#ticket .title-input')
+  await title.fill('Two\nlines')
+  const saved = page.waitForRequest(r => r.method() === 'PATCH')
+  await title.press('Enter')
+  expect((await saved).postDataJSON()).toEqual({ title: 'Two lines' })
+  await expect(title).toHaveValue('Two lines')
+  let deleted = false, asked = ''
+  page.on('request', r => { deleted ||= r.method() === 'DELETE' })
+  page.on('dialog', d => { asked = d.message(); d.dismiss() })
+  await page.locator('#ticket').getByRole('button', { name: 'Delete ticket' }).click()
+  expect(asked).toContain('#42')
+  expect(deleted).toBe(false)
+})
+
+test('the new ticket dialog fits a phone', async ({ page }, info) => {
+  await page.setViewportSize({ width: 320, height: 700 })
+  await board(page)
+  await page.locator('#btn-new').click()
+  await page.screenshot({ path: info.outputPath('new.png') })
+  expect(await page.locator('#ticket').evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true)
+  await expect(page.locator('#ticket').getByRole('button', { name: 'Create' })).toBeInViewport()
+})
+
+test('a tap on the blank space of a full-screen dialog keeps the draft, a click on the backdrop closes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await board(page)
+  await page.locator('#btn-new').click()
+  const dlg = page.locator('#ticket'), title = dlg.locator('.title-input')
+  await title.fill('Draft')
+  expect(await page.evaluate(() => document.elementFromPoint(195, 820).id)).toBe('ticket') // really blank there
+  await page.mouse.click(195, 820)
+  await expect(dlg).toBeVisible()
+  await expect(title).toHaveValue('Draft')
+  await page.setViewportSize({ width: 1200, height: 900 })
+  await page.mouse.click(5, 5)
+  await expect(dlg).not.toBeVisible()
+})
+
+test('a realtime update keeps the scroll position and the comment draft', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 700 })
+  await board(page, [longTicket])
+  await page.locator('.card').click()
+  const dlg = page.locator('#ticket'), draft = dlg.locator('.composer textarea')
+  await draft.fill('Half a comment')
+  const [before, after] = await dlg.evaluate(async d => {
+    d.style.overflowAnchor = 'none' // like browsers without scroll anchoring
+    d.scrollTop = d.scrollHeight
+    const before = d.scrollTop
+    await d.refresh()
+    return [before, d.scrollTop]
+  })
+  expect(before).toBeGreaterThan(0)
+  expect(after).toBe(before)
+  await expect(draft).toHaveValue('Half a comment')
+})
