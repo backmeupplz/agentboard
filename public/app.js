@@ -590,8 +590,7 @@ async function renderSettings(keyNotice) {
     const pick = (label, value, list, onpick) => h('select', { 'aria-label': label, onchange: e => onpick(e.target.value || null) }, options([['', tr('agents.unset')], ...list], value ?? ''))
     const roles = [['money', tr('role.money')], ['analysis', tr('role.analysis')], ['release', tr('role.release')], ['code', tr('role.code')], ['text', tr('role.text')]]
     const row = (label, hint, control) => h('div', { class: 'item' }, h('div', { class: 'grow' }, label, hint && h('div', { class: 'faint' }, hint)), control)
-    body = [h('p', { class: 'notice', role: 'note' }, tr('agents.notActive')),
-      h('div', { class: 'list agents' },
+    body = [h('div', { class: 'list agents' },
         row(tr('agents.plan'), tr('agents.planHint'), pick(tr('agents.plan'), agents.plan, [['auto', tr('agents.planAuto')], ['max', 'Max'], ['pro', 'Pro']], v => save({ plan: v }))),
         row(tr('agents.workers'), tr('agents.workersHint'), pick(tr('agents.workers'), agents.max_workers && String(agents.max_workers), ['1', '2', '3', '4'].map(n => [n, n]), v => save({ max_workers: v && +v }))),
         h('div', { class: 'section-head' }, tr('agents.roles')), h('p', { class: 'faint' }, tr('agents.rolesHint')),

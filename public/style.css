@@ -219,7 +219,6 @@ textarea.title-input { display: block; min-height: 0; resize: none; overflow: hi
 .swatch::-webkit-color-swatch-wrapper { padding: 0; } .swatch::-webkit-color-swatch { border: 0; }
 .add { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 12px; border-top: 1px solid var(--line-soft); }
 .add input { flex: 1; min-width: 140px; }
-.notice { margin: 14px 0 0; padding: 10px 12px; background: var(--bad-soft); border: 1px solid var(--bad-line); border-radius: 10px; }
 .agents .item > .grow { min-width: 0; overflow-wrap: anywhere; } .agents .flair { white-space: normal; } .agents .flair::before { flex: none; } .agents .section-head { margin-top: 16px; } .agents p { margin: 4px 0; }
 .keybox { display: flex; align-items: center; gap: 8px; padding: 10px 12px; margin-top: 12px; background: var(--ok-soft); border: 1px solid var(--ok-line); border-radius: 10px; animation: enter .25s var(--ease); }
 .keybox code { flex: 1; font-size: 12.5px; user-select: all; word-break: break-all; }

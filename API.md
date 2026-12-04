@@ -160,7 +160,7 @@ kb project delete -- --renamed
 {"plan":"auto","max_workers":3,"project_roles":{"testidea":"money"},"updated_by":"nikita","updated_at":"2026-12-04T12:00:00.000Z"}
 ```
 
-The board only stores these; they take effect once the program that starts the agents reads them.
+The board only stores these. The program that starts the agents reads them on each run, so a change applies to the agents it starts next, not to those already running.
 
 - `plan`: `auto`, `max` or `pro`. `max_workers`: 1 to 4.
 - `project_roles`: project name → `money`, `analysis`, `release`, `code` or `text`. A PATCH changes only the projects it names. The role follows a renamed project and goes away with a deleted one, so agents get **403** when they rename or delete a project that has a role.

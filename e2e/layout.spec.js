@@ -333,14 +333,14 @@ for (const width of [320, 390, 1200]) {
 }
 
 for (const width of [320, 390, 1200]) {
-  test('agent settings save, say they are not in effect yet, and fit at ' + width + 'px', async ({ page }, info) => {
+  test('agent settings save and fit at ' + width + 'px', async ({ page }, info) => {
     await page.setViewportSize({ width, height: 800 })
     await page.addInitScript(() => localStorage.setItem('lang', 'ru'))
     await board(page)
     await page.locator('#btn-settings').click()
     const dlg = page.locator('#settings')
     await dlg.getByRole('button', { name: 'Агенты' }).click()
-    await expect(dlg.getByRole('note')).toContainText('Пока не действует')
+    await expect(dlg.getByRole('note')).toHaveCount(0)
     const save = async (label, value) => {
       const sent = page.waitForRequest(r => r.method() === 'PATCH')
       await dlg.getByLabel(label).selectOption(value)
