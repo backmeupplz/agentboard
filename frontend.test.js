@@ -299,3 +299,20 @@ test('settings edit the real column name; a translated default name is shown bes
   await items[0].children[0].dispatch('change', { target: { value: 'To Do' } })
   assert.deepEqual(JSON.parse(a.requests[requests][1].body), { name: 'To Do' })
 })
+
+test('history shows old and new values; events without them look as before', () => {
+  const a = app({ languages: ['ru'] }), text = (ev, full) => { const el = new Element(), d = a.describe(ev, full); el.append(...[d].flat()); return el.textContent }
+  const edited = (...changes) => ({ type: 'edited', body: changes.map(c => c.field).join(', '), changes })
+  assert.equal(text({ type: 'edited', body: 'project, title', changes: null }), 'изменил(а): проект, заголовок')
+  assert.equal(text({ type: 'edited', body: 'project' }), 'изменил(а): проект')
+  assert.equal(text({ type: 'created', body: '', changes: null }), 'создал(а)')
+  assert.equal(text({ type: 'created', body: '', changes: [{ field: 'project', from: [], to: ['A', 'B'] }] }), 'создал(а), проект: A, B')
+  assert.equal(text(edited({ field: 'project', from: ['testidea'], to: [] })), 'изменил(а) проект: testidea → Без проекта')
+  assert.equal(text(edited({ field: 'title', from: 'Old', to: 'New' }, { field: 'description' })), 'изменил(а) заголовок: Old → New; описание')
+  const links = edited({ field: 'links', from: ['https://a.io/1', 'https://a.io/2'], to: ['https://a.io/2', 'https://a.io/3'] })
+  assert.equal(text(links, true), 'изменил(а) ссылки: добавлено https://a.io/3, убрано https://a.io/1')
+  assert.equal(text(links), 'изменил(а) ссылки: добавлено a.io/3, убрано a.io/1')
+  assert.equal(text(edited({ field: 'links', from: ['https://a.io/1', 'https://a.io/2'], to: ['https://a.io/2', 'https://a.io/1'] })), 'изменил(а) ссылки')
+  const long = edited({ field: 'title', from: 'x'.repeat(500), to: 'y' })
+  assert.ok(text(long).length < 100); assert.ok(text(long, true).includes('x'.repeat(500))) // the feed is short, the ticket complete
+})

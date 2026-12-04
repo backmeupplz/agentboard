@@ -281,16 +281,31 @@ function connect() {
 
 // ---------- events (feed + timeline)
 const EVENTS = {
-  created: ['plus', () => tr('ev.created')],
+  created: ['plus', ev => [tr('ev.created'), ...(ev.changes ?? []).flatMap(c => [', ', fieldName(c.field), ': ', h('b', {}, c.to.join(', '))])]],
   comment: ['message-square', () => tr('ev.comment')],
   moved: ['arrow-right', ev => [tr('ev.moved'), h('b', {}, i18n.columnName(ev.body.split(' → ').pop()))]], // the server stores column names
   assigned: ['user', ev => ev.body ? [tr('ev.assigned'), h('b', {}, ev.body)] : tr('ev.unassigned')],
-  edited: ['pencil', ev => tr('ev.edited', { what: ev.body.split(', ').map(fieldName).join(', ') })],
+  edited: ['pencil', (ev, full) => ev.changes ? [tr('ev.changed'), ...ev.changes.flatMap((c, i) => [i ? '; ' : '', ...change(c, full)])]
+    : tr('ev.edited', { what: ev.body.split(', ').map(fieldName).join(', ') })], // from before the board kept the values
   deleted: ['trash-2', ev => [tr('ev.deleted'), h('b', {}, ev.body)]],
 }
 // The server names edited fields in English; unknown names pass through.
 const fieldName = f => { const key = 'field.' + f, s = tr(key); return s === key ? f : s }
-const describe = ev => (EVENTS[ev.type] || ['activity', () => ev.type])[1](ev)
+// One changed field with its old and new value. full = the ticket's own history; the feed gets short values and no links.
+const clip = (s, full) => full || s.length <= 60 ? s : s.slice(0, 59) + '…'
+function change({ field, from, to }, full) {
+  const name = fieldName(field)
+  if (to === undefined) return [name]
+  if (field === 'links') {
+    const url = u => full ? h('a', { href: u, target: '_blank', rel: 'noopener noreferrer' }, u) : clip(shortLink(u))
+    const list = (label, urls) => urls.length ? [label, ...urls.flatMap((u, i) => [i ? ', ' : '', url(u)])] : []
+    const added = list(tr('ev.linksAdded'), to.filter(u => !from.includes(u))), removed = list(tr('ev.linksRemoved'), from.filter(u => !to.includes(u)))
+    return added.length || removed.length ? [name, ': ', ...added, added.length && removed.length ? ', ' : '', ...removed] : [name]
+  }
+  const show = v => clip(Array.isArray(v) ? v.join(', ') || tr('filter.noProject') : v, full)
+  return [name, ': ', show(from), ' → ', h('b', {}, show(to))]
+}
+const describe = (ev, full) => (EVENTS[ev.type] || ['activity', () => ev.type])[1](ev, full)
 // One-line plain-text preview of a markdown comment.
 const plain = src => src.replace(/!?\[([^\]]*)\]\(\/files\/[^)]*\)/g, '📎 $1').replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
   .replace(/^\s*(#{1,6}|>|[-*+]|\d+\.)\s+|\[[ x]\]\s*/gim, '').replace(/[*_`~]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160)
@@ -372,6 +387,7 @@ dlg.addEventListener('click', e => {
   const r = dlg.getBoundingClientRect()
   if (e.target === dlg && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom)) dlg.close()
 })
+for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) dlg.addEventListener(type, () => { dlg.follow = null }, { passive: true, capture: true })
 window.addEventListener('hashchange', route)
 function route() { const id = +location.hash.slice(1); id ? openTicket(id) : dlg.open && dlg.close() }
 const fitTitle = () => {
@@ -416,9 +432,29 @@ async function openTicket(id) {
     onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); title.blur() } },
     onchange: attempt(async () => { const text = title.value.replace(/\s+/g, ' ').trim(); if (text) { title.value = text; fitTitle(); await patch({ title: text }) } }) })
   const pill = h('span', { class: 'pill' }), createdBy = h('div', { class: 'dim' }), repo = h('div')
-  projects.el.append(repo)
+  projects.el.append(repo); projects.el.classList.add('ticket-projects')
   const desc = h('div', { class: 'about' }), linkList = h('div', { class: 'links' }), timeline = h('div', { class: 'timeline' })
-  let editing = false, seen = null
+  // Once the title has scrolled away, this line under the top bar says which ticket it is; a tap goes back up.
+  const context = h('button', { type: 'button', class: 'context', hidden: true, title: tr('ticket.toTop'), onclick: () => { dlg.scrollTop = 0; dlg.querySelector('.to-history').focus({ preventScroll: true }) } })
+  const showContext = () => { context.hidden = title.getBoundingClientRect().bottom > context.parentElement.getBoundingClientRect().bottom }
+  let editing = false, seen = null, onlyHistory = false
+  // Everything, or only who changed what and when: without the comments, newest first, with full dates.
+  const modes = h('div', { class: 'tabs' }), activityHead = h('div', { class: 'section-head activity-head' }, tr('activity'), h('span', { class: 'grow' }), modes)
+  const showHistory = on => {
+    onlyHistory = on
+    modes.replaceChildren(...[[false, tr('ticket.all')], [true, tr('ticket.history')]].map(([v, label]) =>
+      h('button', { type: 'button', class: 'btn' + (v === on ? ' on' : ''), 'aria-pressed': String(v === on), onclick: () => showHistory(v) }, label)))
+    drawTimeline()
+  }
+  const drawTimeline = () => {
+    const fresh = ev => seen && !seen.has(ev.id) ? ' enter' : '' // animate only what arrived since the last render
+    const events = onlyHistory ? t.events.filter(ev => ev.type !== 'comment').reverse() : t.events
+    timeline.replaceChildren(...events.map(ev => ev.type === 'comment'
+      ? h('div', { class: 'comment' + fresh(ev) }, h('div', { class: 'meta' }, who(ev.user), time(ev.created_at)), mdEl(ev.body))
+      : h('div', { class: 'ev' + fresh(ev) }, icon(EVENTS[ev.type]?.[0] || 'activity'), h('b', {}, ev.user || tr('someone')), h('span', {}, describe(ev, true)),
+        onlyHistory ? h('time', { datetime: ev.created_at }, when(ev.created_at)) : time(ev.created_at))))
+    seen = new Set(t.events.map(ev => ev.id))
+  }
   const showDesc = () => desc.replaceChildren(h('div', { class: 'desc' }, mdEl(t.body || tr('ticket.noDescription'))))
   const editDesc = () => {
     editing = true
@@ -438,39 +474,47 @@ async function openTicket(id) {
     pill.textContent = col ? colName(col) : t.column
     createdBy.replaceChildren(who(t.created_by), h('div', { class: 'faint' }, tr('ticket.created'), time(t.created_at), tr('ticket.updated'), time(t.updated_at)))
     projects.set(projectsOf(t))
+    context.replaceChildren(icon('arrow-up'), h('span', { class: 'flairs' }, projectsOf(t).length ? projectsOf(t).map(n => flair(n) ?? n) : h('span', { class: 'faint' }, tr('filter.noProject'))),
+      h('span', { class: 'context-title' }, t.title), ...(t.assignee ? [avatar(t.assignee)] : []))
     repo.replaceChildren(...[...new Set(projectsOf(t).map(n => project(n)?.repo).filter(Boolean))].map(r =>
       h('a', { class: 'link', href: r, target: '_blank', rel: 'noopener noreferrer' }, icon('folder-git-2'), shortLink(r))))
     if (!editing) showDesc()
     linkList.replaceChildren(...t.links.map((u, i) => h('div', { class: 'link' }, icon(linkIcon(u)), h('a', { href: u, target: '_blank', rel: 'noopener noreferrer', title: u }, shortLink(u)),
       btn('x', tr('ticket.removeLink'), attempt(() => patch({ links: t.links.filter((_, j) => j !== i) })), 'ghost icon sm'))))
-    const fresh_ = ev => seen && !seen.has(ev.id) ? ' enter' : '' // animate only what arrived since the last render
-    timeline.replaceChildren(...t.events.map(ev => ev.type === 'comment'
-      ? h('div', { class: 'comment' + fresh_(ev) }, h('div', { class: 'meta' }, who(ev.user), time(ev.created_at)), mdEl(ev.body))
-      : h('div', { class: 'ev' + fresh_(ev) }, icon(EVENTS[ev.type]?.[0] || 'activity'), h('b', {}, ev.user || tr('someone')), h('span', {}, describe(ev)), time(ev.created_at))))
-    seen = new Set(t.events.map(ev => ev.id))
+    drawTimeline()
   }
   const comment = composer({ placeholder: tr('ticket.commentPlaceholder'), label: tr('ticket.comment'),
     onSubmit: text => api('POST', `/tickets/${id}/comments`, { body: text }) })
+  // Images in comments load only once near the screen and push the box down, so stay with it until the reader does something.
+  const toComment = () => comment.el.scrollIntoView({ block: 'end' })
+  dlg.follow = null
+  new ResizeObserver(() => dlg.follow === toComment && toComment()).observe(timeline)
   render(t)
+  showHistory(false)
   dlg.replaceChildren(
-    h('div', { class: 'dlg-top' }, h('span', { class: 'id' }, '#' + id), pill, h('span', { class: 'grow' }), btn('x', tr('close'), () => dlg.close())),
+    h('div', { class: 'dlg-top' }, h('span', { class: 'id' }, '#' + id), pill, h('span', { class: 'grow' }),
+      h('button', { type: 'button', class: 'btn ghost to-history', 'aria-label': tr('ticket.history'), onclick: () => { showHistory(true); activityHead.scrollIntoView({ block: 'start' }) } }, icon('history'), h('span', {}, tr('ticket.history'))),
+      btn('arrow-down', tr('ticket.toComment'), () => { if (onlyHistory) showHistory(false); dlg.follow = toComment; toComment() }),
+      btn('x', tr('close'), () => dlg.close()), context),
     h('div', { class: 'dlg-body' }, title, h('div', { class: 'ticket-grid' },
       h('div', { class: 'ticket-main' },
         h('div', { class: 'section-head about' }, tr('ticket.description'), btn('pencil', tr('ticket.editDescription'), editDesc, 'ghost icon sm')), desc,
-        h('div', { class: 'section-head' }, tr('activity')), timeline, comment.el),
+        activityHead, timeline, comment.el),
       h('div', { class: 'side' }, field(tr('ticket.column'), sel.column), projects.el, field(tr('ticket.assignee'), sel.assignee),
         h('div', { class: 'field' }, h('span', {}, tr('ticket.links')), linkList, linkAdd), h('div', { class: 'field' }, h('span', {}, tr('ticket.createdBy')), createdBy)),
       // Far from the close button, so a slip of the thumb can't hit it.
       h('div', { class: 'ticket-delete' }, h('button', { type: 'button', class: 'btn ghost danger',
         onclick: attempt(async () => { if (confirm(tr('ticket.deleteConfirm', { id, title: t.title }))) await api('DELETE', '/tickets/' + id) }) }, icon('trash-2'), tr('ticket.delete'))))))
-  dlg.refresh = async () => { const fresh = await api('GET', '/tickets/' + id); if (openId === id) render(fresh) }
+  dlg.refresh = async () => { const fresh = await api('GET', '/tickets/' + id); if (openId === id) { render(fresh); showContext() } }
+  dlg.onscroll = showContext
   if (!dlg.open) dlg.showModal()
   fitTitle() // it has a height only once it is on screen
+  showContext()
 }
 function refreshTicket() { if (openId && dlg.refresh) attempt(dlg.refresh)() }
 
 $('#btn-new').onclick = () => {
-  openId = null
+  openId = null; dlg.onscroll = null
   const title = h('input', { class: 'title-input', placeholder: tr('new.title'), 'aria-label': tr('ticket.title') })
   const sel = selects({ column: S.board.columns[0]?.slug, assignee: S.f.assignee !== 'none' ? S.f.assignee : '' })
   const projects = projectPicker(S.f.project && S.f.project !== 'none' ? [S.f.project] : [], () => {})
@@ -510,7 +554,9 @@ showTheme()
 const randomColor = () => '#' + [0, 0, 0].map(() => (96 + Math.random() * 144 | 0).toString(16)).join('')
 
 async function renderSettings(keyNotice) {
-  const [board, users] = await Promise.all([api('GET', '/board'), api('GET', '/users')])
+  const current = S.tab
+  const [board, users, agents] = await Promise.all([api('GET', '/board'), api('GET', '/users'), current === 'agents' && api('GET', '/agent-settings')])
+  if (S.tab !== current) return // another tab was picked meanwhile
   const act = fn => attempt(async (...a) => { await fn(...a); await renderSettings() })
   const addForm = (onsubmit, ...fields) => h('form', { class: 'add', onsubmit: e => { e.preventDefault(); onsubmit() } }, ...fields, h('button', { class: 'btn primary' }, icon('plus'), tr('settings.add')))
   const tab = (key, iconName, label) => h('button', { type: 'button', class: 'btn' + (S.tab === key ? ' on' : ''), onclick: () => { S.tab = key; renderSettings() } }, icon(iconName), label)
@@ -538,6 +584,19 @@ async function renderSettings(keyNotice) {
         onchange: act(e => api('PATCH', '/projects/' + enc(p.name), { repo: repoUrl(e.target.value) })) }),
       h('div', { class: 'actions' }, btn('trash-2', tr('settings.deleteProject'), act(() => confirm(tr('settings.deleteProjectConfirm', { name: p.name })) && api('DELETE', '/projects/' + enc(p.name))), 'ghost icon sm danger'))))),
       addForm(act(() => api('POST', '/projects', { name: name.value, color: randomColor() })), name)]
+  } else if (S.tab === 'agents') {
+    // Redrawn after a refused save too, so the form always shows what the board holds.
+    const save = body => attempt(async () => { try { await api('PATCH', '/agent-settings', body) } finally { await renderSettings() } })()
+    const pick = (label, value, list, onpick) => h('select', { 'aria-label': label, onchange: e => onpick(e.target.value || null) }, options([['', tr('agents.unset')], ...list], value ?? ''))
+    const roles = [['money', tr('role.money')], ['analysis', tr('role.analysis')], ['release', tr('role.release')], ['code', tr('role.code')], ['text', tr('role.text')]]
+    const row = (label, hint, control) => h('div', { class: 'item' }, h('div', { class: 'grow' }, label, hint && h('div', { class: 'faint' }, hint)), control)
+    body = [h('p', { class: 'notice', role: 'note' }, tr('agents.notActive')),
+      h('div', { class: 'list agents' },
+        row(tr('agents.plan'), tr('agents.planHint'), pick(tr('agents.plan'), agents.plan, [['auto', tr('agents.planAuto')], ['max', 'Max'], ['pro', 'Pro']], v => save({ plan: v }))),
+        row(tr('agents.workers'), tr('agents.workersHint'), pick(tr('agents.workers'), agents.max_workers && String(agents.max_workers), ['1', '2', '3', '4'].map(n => [n, n]), v => save({ max_workers: v && +v }))),
+        h('div', { class: 'section-head' }, tr('agents.roles')), h('p', { class: 'faint' }, tr('agents.rolesHint')),
+        board.projects.map(p => row(flair(p.name) ?? p.name, null, pick(tr('agents.roleOf', { name: p.name }), agents.project_roles[p.name], roles, v => save({ project_roles: { [p.name]: v } }))))),
+      agents.updated_at && h('p', { class: 'faint' }, tr('agents.updated', { name: agents.updated_by || tr('someone'), when: when(agents.updated_at) }))]
   } else {
     const agent = S.newKind === 'agent'
     const name = h('input', { placeholder: tr(agent ? 'settings.agentName' : 'settings.username'), required: true, pattern: '[\\w.\\-]+', title: tr('settings.namePattern') })
@@ -556,7 +615,7 @@ async function renderSettings(keyNotice) {
         : addForm(act(() => api('POST', '/users', { kind: 'human', name: name.value, email: email.value, password: password.value })), name, email, password)]
   }
   sdlg.replaceChildren(
-    h('div', { class: 'dlg-top' }, h('div', { class: 'tabs' }, tab('columns', 'columns-3', tr('settings.columns')), tab('projects', 'folder-git-2', tr('settings.projects')), tab('people', 'users', tr('settings.people'))),
+    h('div', { class: 'dlg-top' }, h('div', { class: 'tabs' }, tab('columns', 'columns-3', tr('settings.columns')), tab('projects', 'folder-git-2', tr('settings.projects')), tab('people', 'users', tr('settings.people')), tab('agents', 'bot', tr('settings.agents'))),
       h('span', { class: 'grow' }), btn('x', tr('close'), () => sdlg.close())),
     h('div', { class: 'dlg-body' }, body,
       h('p', { class: 'faint footnote' }, tr('settings.footnote'), h('a', { href: '/api', target: '_blank' }, location.origin + '/api'))))

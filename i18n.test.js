@@ -120,6 +120,7 @@ test('known server errors are translated, unknown ones and English pass through'
     'color must be #rrggbb': 'Цвет должен быть в формате #rrggbb',
     'name needs a letter or digit': 'В названии нужна хотя бы одна латинская буква или цифра',
     'unknown column "x" (GET /api/board lists them)': 'Неизвестная колонка «x»',
+    'project "testidea" has an agent role: only a human can rename or delete it': 'У проекта «testidea» задана роль агентов: переименовать или удалить его может только человек',
     'already exists: users.email': 'Уже существует: users.email',
     'unauthorized: send "Authorization: Bearer <key>"': 'Нужно войти',
   }

@@ -19,6 +19,7 @@ after(() => { srv.kill(); fs.rmSync(dir, { recursive: true, force: true }) })
 
 const execFileAsync = promisify(execFile)
 const req = async (method, p, { auth, body, type, headers = {} } = {}) => {
+  headers = { Connection: 'close', ...headers } // a CLI call that blocks this process for seconds would leave a dead keep-alive socket behind
   if (auth?.startsWith('ab_session=')) headers.Cookie = auth
   else if (auth) headers.Authorization = 'Bearer ' + auth
   if (body !== undefined) headers['Content-Type'] = type || 'application/json'
@@ -304,6 +305,69 @@ test('a ticket can carry several projects', async () => {
   assert.deepEqual(kb('set', String(made.id), '--project', 'none').projects, [])
 })
 
+test('history keeps who changed what, with old and new values', async () => {
+  const auth = key, link = 'https://example.com/1'
+  for (const name of ['Hist A', 'Hist B']) assert.equal((await req('POST', '/api/projects', { auth, body: { name } })).status, 201)
+  const { id } = (await req('POST', '/api/tickets', { auth, body: { title: 'Old', project: 'hist a' } })).data
+  const patch = (body, auth = key) => req('PATCH', '/api/tickets/' + id, { auth, body })
+  const events = async () => (await req('GET', '/api/tickets/' + id, { auth })).data.events
+  assert.deepEqual((await events())[0].changes, [{ field: 'project', from: [], to: ['Hist A'] }]) // a project set at creation is on record too
+  await patch({ projects: [] }, human)
+  await patch({ title: 'New', body: 'text', links: [link], project: 'Hist B', comment: 'why' })
+  await patch({ title: 'New', body: 'text', links: [link], project: 'Hist B' }) // nothing changed, nothing recorded
+  await patch({ links: [] })
+  const want = [
+    ['nikita', 'project', [{ field: 'project', from: ['Hist A'], to: [] }]],
+    ['astra', 'title, description, links, project', [{ field: 'title', from: 'Old', to: 'New' }, { field: 'description' },
+      { field: 'links', from: [], to: [link] }, { field: 'project', from: [], to: ['Hist B'] }]],
+    ['astra', 'links', [{ field: 'links', from: [link], to: [] }]],
+  ]
+  const edited = async () => (await events()).filter(e => e.type === 'edited').map(e => [e.user, e.body, e.changes])
+  assert.deepEqual(await edited(), want)
+  assert.equal((await events()).find(e => e.type === 'comment').changes, null)
+  // Names survive the project itself, and the event log carries the same values.
+  await req('DELETE', '/api/projects/Hist%20A', { auth })
+  assert.deepEqual(await edited(), want)
+  assert.deepEqual((await req('GET', '/api/events?ticket=' + id, { auth })).data.filter(e => e.type === 'edited').map(e => e.changes), want.map(w => w[2]))
+  const { data: plain } = await req('POST', '/api/tickets', { auth, body: { title: 'No project' } })
+  assert.equal((await req('GET', '/api/tickets/' + plain.id, { auth })).data.events[0].changes, null)
+})
+
+test('agent settings: humans write, agents read', async () => {
+  const p = '/api/agent-settings', get = async () => (await req('GET', p, { auth: key })).data
+  const empty = { plan: null, max_workers: null, project_roles: {}, updated_by: null, updated_at: null }
+  assert.deepEqual(await get(), empty)
+  assert.equal((await req('GET', p)).status, 401)
+  assert.equal((await req('PATCH', p, { body: { plan: 'max' } })).status, 401)
+  assert.equal((await req('PATCH', p, { auth: key, body: { plan: 'max' } })).status, 403)
+  assert.equal((await req('PATCH', p, { auth: human, body: { plan: 'max' }, headers: { Origin: 'https://evil.example.com' } })).status, 403)
+  assert.equal((await req('POST', '/api/projects', { auth: key, body: { name: 'Roles' } })).status, 201)
+  const patch = body => req('PATCH', p, { auth: human, body })
+  let r = await patch({ plan: 'pro', max_workers: 2, project_roles: { roles: 'money', Validation: 'text' } })
+  assert.equal(r.status, 200)
+  assert.deepEqual([r.data.plan, r.data.max_workers, r.data.project_roles, r.data.updated_by], ['pro', 2, { Roles: 'money', Validation: 'text' }, 'nikita'])
+  assert.ok(r.data.updated_at)
+  const saved = await get()
+  for (const [body, status] of [[{ plan: 'free' }, 400], [{ plan: '' }, 400], [{ max_workers: 0 }, 400], [{ max_workers: 5 }, 400], [{ max_workers: '2' }, 400], [{ max_workers: 1.5 }, 400],
+    [{ project_roles: [] }, 400], [{ project_roles: null }, 400], [{ project_roles: { Roles: 'boss' } }, 400], [{ plan: 'max', project_roles: { ghost: 'code' } }, 404], [{ plna: 'max' }, 400]]) {
+    assert.equal((await patch(body)).status, status, JSON.stringify(body))
+    assert.deepEqual(await get(), saved) // a refused write changes nothing
+  }
+  // A PATCH touches only what it names; null clears; a role follows its project's name and goes away with it.
+  assert.equal((await patch({ max_workers: null, project_roles: { Validation: null } })).status, 200)
+  assert.deepEqual(await patch({}).then(x => x.data), await get()) // an empty PATCH does not claim a change
+  // Nor can an agent get around "humans only" by renaming or deleting the project; its other fields stay open.
+  assert.equal((await req('PATCH', '/api/projects/Roles', { auth: key, body: { name: 'Roles 2' } })).status, 403)
+  assert.equal((await req('DELETE', '/api/projects/Roles', { auth: key })).status, 403)
+  assert.equal((await req('PATCH', '/api/projects/Roles', { auth: key, body: { name: 'Roles', color: '#112233' } })).status, 200)
+  assert.deepEqual((await get()).project_roles, { Roles: 'money' })
+  assert.equal((await req('PATCH', '/api/projects/Roles', { auth: human, body: { name: 'Roles 2' } })).status, 200)
+  r = await get()
+  assert.deepEqual([r.plan, r.max_workers, r.project_roles], ['pro', null, { 'Roles 2': 'money' }])
+  assert.equal((await req('DELETE', '/api/projects/Roles%202', { auth: human })).status, 200)
+  assert.deepEqual((await get()).project_roles, {})
+})
+
 test('migration: an existing board keeps every ticket\'s project and gets External block', async () => {
   const old = fs.mkdtempSync(path.join(os.tmpdir(), 'agentboard-old-'))
   try {
@@ -316,7 +380,9 @@ test('migration: an existing board keeps every ticket\'s project and gets Extern
         project_id INTEGER REFERENCES projects ON DELETE SET NULL, assignee_id INTEGER REFERENCES users ON DELETE SET NULL, links TEXT NOT NULL DEFAULT '[]',
         position REAL NOT NULL, created_by INTEGER REFERENCES users ON DELETE SET NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
       INSERT INTO columns VALUES (1, 'To Do', 'to-do', 0), (2, 'In Review', 'in-review', 1), (3, 'Done', 'done', 2); INSERT INTO projects VALUES (1, 'veydrift', '#6e7cff', NULL);
-      INSERT INTO tickets(id, title, column_id, project_id, position, created_at, updated_at) VALUES (5, 'old', 1, 1, 0, 1, 1), (6, 'loose', 1, NULL, 0, 1, 1);`)
+      INSERT INTO tickets(id, title, column_id, project_id, position, created_at, updated_at) VALUES (5, 'old', 1, 1, 0, 1, 1), (6, 'loose', 1, NULL, 0, 1, 1);
+      CREATE TABLE events(id INTEGER PRIMARY KEY, ticket_id INTEGER, user_id INTEGER, type TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+      INSERT INTO events VALUES (1, 5, NULL, 'edited', 'project', 1);`)
     db.close()
     for (let run = 0; run < 2; run++) { // a second start must not change anything
       const s = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT: '0', DATA_DIR: old } })
@@ -325,7 +391,8 @@ test('migration: an existing board keeps every ticket\'s project and gets Extern
     }
     const after = new DatabaseSync(path.join(old, 'board.db'))
     assert.deepEqual(after.prepare('SELECT ticket_id, project_id, pos FROM ticket_projects').all().map(r => ({ ...r })), [{ ticket_id: 5, project_id: 1, pos: 0 }])
-    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 2)
+    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 3)
+    assert.deepEqual({ ...after.prepare('SELECT body, changes FROM events').get() }, { body: 'project', changes: null }) // old history stays as it was
     assert.deepEqual(after.prepare('SELECT slug FROM columns ORDER BY position').all().map(r => r.slug), ['to-do', 'in-review', 'external-block', 'done'])
     after.close()
   } finally { fs.rmSync(old, { recursive: true, force: true }) }

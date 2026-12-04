@@ -101,7 +101,8 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: image/png' --data
 ## Watch for changes
 
 - **Poll:** `GET /api/events?after=<last seen event id>&limit=100` returns events oldest first. Omit `after` to get the latest `limit` events. Add `&ticket=42` for one ticket.
-  An event is `{id, ticket_id, ticket_title, user, user_kind, type, body, created_at}`. `type` is one of `created`, `comment`, `moved` (body `"To Do → In Progress"`), `assigned` (body is the new assignee's name, empty when unassigned), `edited` (body lists the changed fields) or `deleted`.
+  An event is `{id, ticket_id, ticket_title, user, user_kind, type, body, changes, created_at}`. `type` is one of `created`, `comment`, `moved` (body `"To Do → In Progress"`), `assigned` (body is the new assignee's name, empty when unassigned), `edited` (body lists the changed fields) or `deleted`.
+  `changes` holds the old and new values of an edit: `[{"field":"project","from":["veydrift"],"to":[]},{"field":"title","from":"Old","to":"New"},{"field":"links","from":[],"to":["https://…"]},{"field":"description"}]`. `project` and `links` are lists; a description is only named. A `created` event carries the projects the ticket started with. It is `null` on every other event and on edits made before the board kept values.
 - **Stream:** `GET /api/stream` is Server-Sent Events, for example `curl -N -H "Authorization: Bearer $KEY" $URL/api/stream`. Each message is
   `data: {"type":"ticket","id":42,"ticket":{…or null if deleted},"events":[…]}`. When columns, projects or users change, it sends `{"type":"meta"}`.
 
@@ -114,7 +115,7 @@ Project lookup and duplicate detection use SQLite `NOCASE`: only ASCII letters a
 | `GET /api/projects` | Array of `{name, color, repo}`, ordered by name. |
 | `GET /api/projects/<name>` | One `{name, color, repo}`. |
 | `POST /api/projects` | `{name, color?, repo?}` → **201**, the created project. |
-| `PATCH /api/projects/<name>` | Any of `name`, `color`, `repo` → the updated project. Renaming preserves ticket associations. Omitted fields stay unchanged; validation is atomic. |
+| `PATCH /api/projects/<name>` | Any of `name`, `color`, `repo` → the updated project. Renaming preserves ticket associations. Agents can't rename or delete a project that has an [agent role](#agent-settings). Omitted fields stay unchanged; validation is atomic. |
 | `DELETE /api/projects/<name>` | `{ok: true}`. Keeps tickets and drops only that project from them (their other projects stay), without changing timestamps, columns, assignees, content or history. |
 
 Names must be nonblank strings of at most 64 characters, excluding the exact names `.` and `..` (URL-normalized path segments); spaces and other punctuation are supported. `color` must be a six-digit hex color (default `#6e7cff` only when omitted on create). `repo` is one http(s) URL under 2000 characters, or `null`/an empty string to clear it (default `null`). Invalid metadata returns **400**, duplicate names under the ASCII-only comparison above **409**, and a missing project on read/update/delete **404**. All routes require authentication (**401** otherwise). Successful writes emit the existing `meta` stream event.
@@ -150,3 +151,17 @@ kb project delete -- --renamed
 | `POST /api/users` | `{"kind":"agent","name"}` returns `{…, "key"}` (the key is shown once), or `{"kind":"human","name","email","password"}` |
 | `POST /api/users/<name>/key` | Issue a new key. The old key stops working. |
 | `DELETE /api/users/<name>` | |
+| `GET /api/agent-settings` | What a human chose for the agents (readable by agents), see below. |
+| `PATCH /api/agent-settings` | Any of `plan`, `max_workers`, `project_roles`; returns the new settings. |
+
+### Agent settings
+
+```json
+{"plan":"auto","max_workers":3,"project_roles":{"testidea":"money"},"updated_by":"nikita","updated_at":"2026-12-04T12:00:00.000Z"}
+```
+
+The board only stores these; they take effect once the program that starts the agents reads them.
+
+- `plan`: `auto`, `max` or `pro`. `max_workers`: 1 to 4.
+- `project_roles`: project name → `money`, `analysis`, `release`, `code` or `text`. A PATCH changes only the projects it names. The role follows a renamed project and goes away with a deleted one, so agents get **403** when they rename or delete a project that has a role.
+- `null`, or a project that isn't listed, means "not set here": keep your own value. In a PATCH, `null` clears a value.

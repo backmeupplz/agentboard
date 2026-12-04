@@ -42,6 +42,9 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, ticket_id INTEGER REFE
 CREATE INDEX IF NOT EXISTS events_ticket ON events(ticket_id, id);
 CREATE TABLE IF NOT EXISTS files(name TEXT PRIMARY KEY, original TEXT NOT NULL, size INTEGER NOT NULL,
   user_id INTEGER REFERENCES users ON DELETE SET NULL, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS agent_settings(id INTEGER PRIMARY KEY CHECK(id=1), plan TEXT, max_workers INTEGER,
+  updated_by INTEGER REFERENCES users ON DELETE SET NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS project_roles(project_id INTEGER PRIMARY KEY REFERENCES projects ON DELETE CASCADE, role TEXT NOT NULL);
 `)
 // v1: a ticket can carry several projects (ticket_projects, in order). tickets.project_id keeps the first one,
 // so an older build still shows the main project after a rollback.
@@ -59,6 +62,9 @@ if (db.prepare('PRAGMA user_version').get().user_version < 2)
   db.exec(`BEGIN; INSERT OR IGNORE INTO columns(name,slug,position) VALUES ('External block', 'external-block',
     coalesce((SELECT position FROM columns WHERE slug='in-review') + 0.5, (SELECT coalesce(max(position), -1) + 1 FROM columns)));
     PRAGMA user_version=2; COMMIT`)
+// v3: what an edit changed, as JSON: [{field, from, to}] (NULL on events from before this column existed).
+if (db.prepare('PRAGMA user_version').get().user_version < 3)
+  db.exec('BEGIN; ALTER TABLE events ADD COLUMN changes TEXT; PRAGMA user_version=3; COMMIT')
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status } }
 const need = (ok, status, msg) => { if (!ok) throw new HttpError(status, msg) }
@@ -122,11 +128,14 @@ const ticketOut = r => {
   return { ...r, project: projects[0] ?? null, projects, links: JSON.parse(r.links), created_at: iso(r.created_at), updated_at: iso(r.updated_at) }
 }
 const getTicket = (id, full = true) => ticketOut(q(TICKET_SQL(full) + ' WHERE t.id=?').get(id))
-const EVENT_SQL = `SELECT e.id, e.ticket_id, t.title AS ticket_title, u.name AS user, u.kind AS user_kind, e.type, e.body, e.created_at
+const EVENT_SQL = `SELECT e.id, e.ticket_id, t.title AS ticket_title, u.name AS user, u.kind AS user_kind, e.type, e.body, e.changes, e.created_at
   FROM events e LEFT JOIN users u ON u.id=e.user_id LEFT JOIN tickets t ON t.id=e.ticket_id`
-const eventOut = r => ({ ...r, created_at: iso(r.created_at) })
-const addEvent = (ticketId, user, type, body = '') =>
-  Number(q('INSERT INTO events(ticket_id,user_id,type,body,created_at) VALUES (?,?,?,?,?)').run(ticketId, user.id, type, body, Date.now()).lastInsertRowid)
+const eventOut = r => ({ ...r, changes: r.changes ? JSON.parse(r.changes) : null, created_at: iso(r.created_at) })
+const addEvent = (ticketId, user, type, body = '', changes = null) =>
+  Number(q('INSERT INTO events(ticket_id,user_id,type,body,changes,created_at) VALUES (?,?,?,?,?,?)')
+    .run(ticketId, user.id, type, body, changes && JSON.stringify(changes), Date.now()).lastInsertRowid)
+// History keeps project names, not ids, so it stays readable after a project is renamed or deleted.
+const projectNames = ids => ids.map(id => q('SELECT name FROM projects WHERE id=?').get(id).name)
 const loadEvents = ids => ids.map(id => eventOut(q(EVENT_SQL + ' WHERE e.id=?').get(id)))
 
 // --- realtime: every change is pushed to every open /api/stream
@@ -179,7 +188,7 @@ function createTicket(b, me) {
     const id = Number(q(`INSERT INTO tickets(title,body,column_id,project_id,assignee_id,links,position,created_by,created_at,updated_at)
       VALUES (?,?,?,?,?,?,?,?,?,?)`).run(...row).lastInsertRowid)
     setProjects(id, pids)
-    return [id, addEvent(id, me, 'created')]
+    return [id, addEvent(id, me, 'created', '', pids.length ? [{ field: 'project', from: [], to: projectNames(pids) }] : null)]
   })
   emitTicket(id, [ev])
   return getTicket(id)
@@ -192,12 +201,12 @@ function updateTicket(id, b, me) {
   if (b.if_column != null) need(slugify(b.if_column) === curCol.slug, 409, `ticket #${id} is in "${curCol.slug}", not "${b.if_column}"`)
   const set = {}, edited = [], events = []
   const title = text(b.title, 'title', 500, false), body = text(b.body, 'body', 200000), l = links(b.links)
-  if (title && title !== cur.title) set.title = title, edited.push('title')
-  if (body !== undefined && body !== cur.body) set.body = body, edited.push('description')
-  if (l !== undefined && l !== cur.links) set.links = l, edited.push('links')
+  if (title && title !== cur.title) set.title = title, edited.push({ field: 'title', from: cur.title, to: title })
+  if (body !== undefined && body !== cur.body) set.body = body, edited.push({ field: 'description' })
+  if (l !== undefined && l !== cur.links) set.links = l, edited.push({ field: 'links', from: JSON.parse(cur.links), to: JSON.parse(l) })
   const pids = projectIds(b), curPids = q('SELECT project_id FROM ticket_projects WHERE ticket_id=? ORDER BY pos').all(id).map(r => r.project_id)
   const newPids = pids && pids.join() !== curPids.join() ? pids : null
-  if (newPids) set.project_id = newPids[0] ?? null, edited.push('project')
+  if (newPids) set.project_id = newPids[0] ?? null, edited.push({ field: 'project', from: projectNames(curPids), to: projectNames(newPids) })
   if (b.column !== undefined && columnId(b.column) !== cur.column_id) {
     set.column_id = columnId(b.column)
     events.push(['moved', `${curCol.name} → ${q('SELECT name FROM columns WHERE id=?').get(set.column_id).name}`])
@@ -208,7 +217,7 @@ function updateTicket(id, b, me) {
     set.assignee_id = userId(b.assignee, me)
     events.push(['assigned', set.assignee_id ? q('SELECT name FROM users WHERE id=?').get(set.assignee_id).name : ''])
   }
-  if (edited.length) events.push(['edited', edited.join(', ')])
+  if (edited.length) events.push(['edited', edited.map(c => c.field).join(', '), edited])
   const comment = text(b.comment, 'comment', 200000)
   if (comment) events.push(['comment', comment])
   if (!Object.keys(set).length && !events.length) return getTicket(id)
@@ -216,11 +225,43 @@ function updateTicket(id, b, me) {
   const ids = tx(() => {
     if (Object.keys(set).length) q(`UPDATE tickets SET ${Object.keys(set).map(k => k + '=?').join(',')} WHERE id=?`).run(...Object.values(set), id)
     if (newPids) setProjects(id, newPids)
-    return events.map(([type, body]) => addEvent(id, me, type, body))
+    return events.map(([type, body, changes]) => addEvent(id, me, type, body, changes))
   })
   emitTicket(id, ids)
   return getTicket(id)
 }
+
+// --- agent settings: chosen by a human, read by the dispatcher. Names and values are those of its config.json.
+// null (or a project missing from project_roles) means "not set here": the dispatcher keeps its own value.
+const PLANS = ['auto', 'max', 'pro'], MAX_WORKERS = 4, ROLES = ['money', 'analysis', 'release', 'code', 'text']
+function agentSettings() {
+  const s = q('SELECT s.plan, s.max_workers, u.name AS updated_by, s.updated_at FROM agent_settings s LEFT JOIN users u ON u.id=s.updated_by').get()
+  return { plan: s?.plan ?? null, max_workers: s?.max_workers ?? null,
+    project_roles: Object.fromEntries(q('SELECT p.name, r.role FROM project_roles r JOIN projects p ON p.id=r.project_id ORDER BY p.name').all().map(r => [r.name, r.role])),
+    updated_by: s?.updated_by ?? null, updated_at: iso(s?.updated_at) }
+}
+function updateAgentSettings(b, me) {
+  const cur = agentSettings(), { plan = cur.plan, max_workers = cur.max_workers, project_roles = {} } = b
+  for (const k of Object.keys(b)) need(['plan', 'max_workers', 'project_roles'].includes(k), 400, `unknown setting "${k}"`)
+  need(plan === null || PLANS.includes(plan), 400, `plan must be one of ${PLANS.join(', ')} or null`)
+  need(max_workers === null || (Number.isInteger(max_workers) && max_workers >= 1 && max_workers <= MAX_WORKERS), 400, `max_workers must be 1-${MAX_WORKERS} or null`)
+  need(project_roles && typeof project_roles === 'object' && !Array.isArray(project_roles), 400, 'project_roles must be an object of project names and roles')
+  const roles = Object.entries(project_roles).map(([name, role]) => {
+    need(role === null || ROLES.includes(role), 400, `role must be one of ${ROLES.join(', ')} or null`)
+    return [getProject(name).id, role]
+  })
+  if (!Object.keys(b).length) return cur
+  tx(() => {
+    q(`INSERT INTO agent_settings(id,plan,max_workers,updated_by,updated_at) VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+      plan=excluded.plan, max_workers=excluded.max_workers, updated_by=excluded.updated_by, updated_at=excluded.updated_at`).run(plan, max_workers, me.id, Date.now())
+    for (const [id, role] of roles) role ? q('INSERT OR REPLACE INTO project_roles(project_id,role) VALUES (?,?)').run(id, role) : q('DELETE FROM project_roles WHERE project_id=?').run(id)
+  })
+  return agentSettings()
+}
+
+// Roles belong to projects, so an agent must not drop or swap one by deleting or renaming its project.
+const keepRole = (project, me) => need(me.kind === 'human' || !q('SELECT 1 FROM project_roles WHERE project_id=?').get(project.id), 403,
+  `project "${project.name}" has an agent role: only a human can rename or delete it`)
 
 // --- users, auth
 const userOut = (u, me) => ({ id: u.id, name: u.name, kind: u.kind, ...(me.kind === 'human' && { email: u.email }), has_key: !!u.key_hash, created_at: iso(u.created_at) })
@@ -395,12 +436,17 @@ const routes = [
   }],
   ['PATCH', '/api/projects/:name', async (req, res, me, p) => {
     const b = await json(req), cur = getProject(p.name), row = projectFields(b, cur)
+    if (row[0] !== cur.name) keepRole(cur, me)
     q('UPDATE projects SET name=?, color=?, repo=? WHERE id=?').run(...row, cur.id)
     emit({ type: 'meta' }); return q('SELECT name, color, repo FROM projects WHERE id=?').get(cur.id)
   }],
   ['DELETE', '/api/projects/:name', (req, res, me, p) => {
-    q('DELETE FROM projects WHERE id=?').run(getProject(p.name).id); emit({ type: 'meta' }); return { ok: true }
+    const cur = getProject(p.name); keepRole(cur, me)
+    q('DELETE FROM projects WHERE id=?').run(cur.id); emit({ type: 'meta' }); return { ok: true }
   }],
+  // --- agent settings (writes are humans only)
+  ['GET', '/api/agent-settings', () => agentSettings()],
+  ['PATCH', '/api/agent-settings', async (req, res, me) => { human(me); const s = updateAgentSettings(await json(req), me); emit({ type: 'meta' }); return s }],
   // --- people (writes are humans only)
   ['GET', '/api/users', (req, res, me) => q('SELECT * FROM users ORDER BY kind DESC, name').all().map(u => userOut(u, me))],
   ['POST', '/api/users', async (req, res, me) => {
