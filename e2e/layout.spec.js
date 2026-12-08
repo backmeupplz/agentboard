@@ -353,6 +353,7 @@ for (const width of [320, 390, 1200]) {
     expect(await save('Роль для Radiant', 'money')).toEqual({ project_roles: { Radiant: 'money' } })
     expect(await save('Тариф Claude', '')).toEqual({ plan: null })
     await expect(dlg).toContainText('Последнее изменение: owner')
+    expect(await dlg.evaluate(d => Math.min(...[...d.querySelectorAll('.agents .item > .grow')].map(e => e.getBoundingClientRect().width)))).toBeGreaterThan(60)
     await page.screenshot({ path: info.outputPath('agents.png') })
     expect(await dlg.evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true)
     await expect(dlg.getByRole('button', { name: 'Закрыть' })).toBeInViewport()
@@ -384,6 +385,19 @@ for (const width of [320, 1200]) {
     await dlg.getByRole('combobox', { name: 'Модель', exact: true }).selectOption('sonnet')
     await dlg.getByRole('combobox', { name: 'Глубина', exact: true }).selectOption('low')
     await expect(dlg.locator('.title-input')).toHaveValue('[low] [sonnet] [деньги] Fix stops')
+    // A saved title edit is where the next pick starts, even with no realtime update in between.
+    await dlg.locator('.title-input').fill('[low] [sonnet] [деньги] Fix all the stops')
+    await dlg.locator('.title-input').press('Enter')
+    await expect.poll(() => page.evaluate(() => document.querySelector('#ticket .title-input').value)).toBe('[low] [sonnet] [деньги] Fix all the stops')
+    expect(await pick('Модель', 'fable')).toEqual({ title: '[fable] [low] [деньги] Fix all the stops' })
+    // A pick the board refuses puts the picker back to what the title says.
+    await dlg.locator('.title-input').fill('[haiku]')
+    await dlg.locator('.title-input').press('Enter')
+    await dlg.getByRole('combobox', { name: 'Модель', exact: true }).selectOption('')
+    await expect(page.locator('.toast').last()).toContainText('Укажите заголовок')
+    await expect(dlg.getByRole('combobox', { name: 'Модель', exact: true })).toHaveValue('haiku')
+    // On a phone the pickers come with the other fields, before the activity.
+    if (width < 721) expect(await dlg.evaluate(d => d.querySelector('label.field:has(select[name=model])').getBoundingClientRect().top < d.querySelector('.activity-head').getBoundingClientRect().top)).toBe(true)
     await page.screenshot({ path: info.outputPath('pickers.png') })
     expect(await dlg.evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true)
   })

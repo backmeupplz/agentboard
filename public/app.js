@@ -411,13 +411,17 @@ const AGENT_TAGS = {
   effort: { low: ['low'], medium: ['medium'], high: ['high'], xhigh: ['xhigh'], max: ['max'] },
 }
 const TAG_RE = /\[([^[\]]{1,20})\]/g // as roles.title_tags
-const tagKey = (kind, word) => Object.keys(AGENT_TAGS[kind]).find(k => AGENT_TAGS[kind][k].includes(word.trim().toLowerCase()))
+// Python's str.strip() set, which differs from JS trim() (control characters, U+0085, no U+FEFF).
+const PY_SPACE = /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g
+const tagKey = (kind, word) => Object.keys(AGENT_TAGS[kind]).find(k => AGENT_TAGS[kind][k].includes(word.replace(PY_SPACE, '').toLowerCase()))
 const titleTag = (title, kind) => { for (const m of title.matchAll(TAG_RE)) { const k = tagKey(kind, m[1]); if (k) return k } return '' }
 // Drops every tag of this kind and puts the chosen one first; the rest of the title is left as it was.
 function withTag(title, kind, key) {
-  const rest = title.replace(TAG_RE, (m, word) => tagKey(kind, word) ? ' ' : m).replace(/\s+/g, ' ').trim()
+  const rest = title.replace(TAG_RE, (m, word) => tagKey(kind, word) ? ' ' : m).replace(/ {2,}/g, ' ').trim()
   const next = ((key ? `[${AGENT_TAGS[kind][key][0]}] ` : '') + rest).trim()
   if (!next) throw new Error(tr('new.titleRequired')) // the title was only this tag
+  // Odd brackets such as "[[fable]high]" can turn into another tag once one is removed: then leave it to a hand edit.
+  for (const k of Object.keys(AGENT_TAGS)) if (titleTag(next, k) !== (k === kind ? key : titleTag(title, k))) throw new Error(tr('ticket.tagByHand'))
   return next
 }
 // What each role runs on with the Max plan, first choice first (roles.ROLES). On Pro Fable moves to the end of each list.
@@ -453,16 +457,24 @@ async function openTicket(id) {
   let t
   try { t = await api('GET', '/tickets/' + id) } catch (e) { openId = null; return toast(e.message) }
   if (openId !== id) return
-  const patch = async body => upsert(await api('PATCH', '/tickets/' + id, body))
+  // The reply has no events; the rest of it is the ticket as saved, so the next change starts from it.
+  const patch = async body => { const fresh = await api('PATCH', '/tickets/' + id, body); t = { ...t, ...fresh }; upsert(fresh) }
   const sel = selects(t, attempt(e => patch({ [e.target.name]: e.target.value || null })))
   const projects = projectPicker(projectsOf(t), attempt(next => patch({ projects: next })))
-  // One change at a time, each from the title the previous one saved: two quick picks must not undo each other.
-  let tagging = Promise.resolve()
-  const agent = agentPicks((kind, key) => { tagging = tagging.then(attempt(async () => { await patch({ title: withTag(t.title, kind, key) }); await dlg.refresh() })) })
+  // Title saves run one at a time, each from the title the previous one saved: a pick must not undo an edit or another pick.
+  let saving = Promise.resolve()
+  const inTurn = fn => { saving = saving.then(attempt(fn)) }
+  const showTags = (force) => Object.values(agent).forEach(s => { if (force || s !== document.activeElement) s.value = titleTag(t.title, s.name) })
+  const agent = agentPicks((kind, key) => {
+    inTurn(async () => { try { await patch({ title: withTag(t.title, kind, key) }); await dlg.refresh() } finally { showTags(true) } })
+  })
   // A textarea, so a long title wraps instead of being cut off; it still holds one line of text, and Enter saves it.
   const title = h('textarea', { class: 'title-input', rows: 1, 'aria-label': tr('ticket.title'), oninput: () => fitTitle(),
     onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); title.blur() } },
-    onchange: attempt(async () => { const text = title.value.replace(/\s+/g, ' ').trim(); if (text) { title.value = text; fitTitle(); await patch({ title: text }) } }) })
+    onchange: () => {
+      const text = title.value.replace(/\s+/g, ' ').trim() // read now: a redraw may replace the box before its turn comes
+      if (text) { title.value = title.dataset.was = text; fitTitle(); inTurn(async () => { await patch({ title: text }); if (title !== document.activeElement) { title.value = title.dataset.was = t.title; fitTitle() } }) }
+    } })
   const pill = h('span', { class: 'pill' }), createdBy = h('div', { class: 'dim' }), repo = h('div')
   projects.el.append(repo); projects.el.classList.add('ticket-projects')
   const desc = h('div', { class: 'about' }), linkList = h('div', { class: 'links' }), timeline = h('div', { class: 'timeline' })
@@ -502,7 +514,7 @@ async function openTicket(id) {
     if (title !== document.activeElement || title.value === title.dataset.was) title.value = title.dataset.was = t.title
     fitTitle()
     Object.values(sel).forEach(s => { if (s !== document.activeElement) s.value = t[s.name] || '' })
-    Object.values(agent).forEach(s => { if (s !== document.activeElement) s.value = titleTag(t.title, s.name) })
+    showTags()
     const col = S.board.columns.find(c => c.slug === t.column)
     pill.textContent = col ? colName(col) : t.column
     createdBy.replaceChildren(who(t.created_by), h('div', { class: 'faint' }, tr('ticket.created'), time(t.created_at), tr('ticket.updated'), time(t.updated_at)))
@@ -534,7 +546,7 @@ async function openTicket(id) {
         h('div', { class: 'section-head about' }, tr('ticket.description'), btn('pencil', tr('ticket.editDescription'), editDesc, 'ghost icon sm')), desc,
         activityHead, timeline, comment.el),
       h('div', { class: 'side' }, field(tr('ticket.column'), sel.column), projects.el, field(tr('ticket.assignee'), sel.assignee),
-        h('div', { class: 'agent-picks', title: tr('ticket.agentHint') }, field(tr('ticket.role'), agent.role), field(tr('ticket.model'), agent.model), field(tr('ticket.effort'), agent.effort)),
+        ...[[tr('ticket.role'), agent.role], [tr('ticket.model'), agent.model], [tr('ticket.effort'), agent.effort]].map(([label, s]) => Object.assign(field(label, s), { title: tr('ticket.agentHint') })),
         h('div', { class: 'field' }, h('span', {}, tr('ticket.links')), linkList, linkAdd), h('div', { class: 'field' }, h('span', {}, tr('ticket.createdBy')), createdBy)),
       // Far from the close button, so a slip of the thumb can't hit it.
       h('div', { class: 'ticket-delete' }, h('button', { type: 'button', class: 'btn ghost danger',

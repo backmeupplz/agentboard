@@ -331,6 +331,13 @@ test('role, model and effort pickers read and write only their own tag in the ti
   assert.equal(withTag('a [maximum] [gpt] b', 'model', 'opus'), '[opus] a [maximum] [gpt] b') // unknown tags are text
   assert.equal(withTag('[fable] [high]', 'model', 'opus'), '[opus] [high]')
   assert.throws(() => withTag('[fable]', 'model', ''), /title/i) // an empty title is refused here, not by the server
+  // Read as the dispatcher reads them (Python's strip), and nothing turns into a tag it did not mean.
+  assert.equal(titleTag('[\ufefffable] x', 'model'), '')
+  assert.equal(titleTag('[\x85fable] [\x1fhigh] x', 'model') + titleTag('[\x1fhigh] x', 'effort'), 'fablehigh')
+  assert.equal(withTag('[\x85fable] x', 'model', ''), 'x')
+  assert.throws(() => withTag('[[fable]high] x', 'model', 'opus'), /by hand/)
+  assert.throws(() => withTag('[fable][[high]max] x', 'effort', ''), /by hand/)
+  assert.equal(withTag('a\tb  [opus] c', 'model', 'fable'), '[fable] a\tb c') // only the spaces the tag leaves go
   for (const kind of ['role', 'model', 'effort']) for (const title of [t, 'x', '[opus] y'])
     for (const key of ['', ...Object.keys(app().AGENT_TAGS[kind])]) assert.equal(titleTag(withTag(title, kind, key), kind), key, `${kind} ${key} ${title}`)
 })
