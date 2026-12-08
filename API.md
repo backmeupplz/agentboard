@@ -165,3 +165,14 @@ The board only stores these. The program that starts the agents reads them on ea
 - `plan`: `auto`, `max` or `pro`. `max_workers`: 1 to 4.
 - `project_roles`: project name → `money`, `analysis`, `release`, `code` or `text`. A PATCH changes only the projects it names. The role follows a renamed project and goes away with a deleted one, so agents get **403** when they rename or delete a project that has a role.
 - `null`, or a project that isn't listed, means "not set here": keep your own value. In a PATCH, `null` clears a value.
+
+#### Tags in a ticket title
+
+One ticket can override these with tags in its title, which the program that starts the agents reads (case does not
+matter; the first tag of each kind counts; other `[...]` text is left alone):
+
+- role: `[деньги]`/`[money]`, `[анализ]`/`[analysis]`, `[сборка]`/`[release]`, `[код]`/`[code]`, `[текст]`/`[text]`;
+- model: `[fable]`, `[opus]`, `[sonnet]`, `[haiku]`, tried first, before the role's own list;
+- effort: `[low]`, `[medium]`, `[high]`, `[xhigh]`, `[max]`, for whichever model runs.
+
+The Role, Model and Effort pickers in a ticket write these tags into its title, so `kb set <id> --title "[fable][high] …"` does the same.

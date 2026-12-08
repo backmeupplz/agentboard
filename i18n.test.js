@@ -38,9 +38,9 @@ test('every key the frontend uses exists, and every key is used', () => {
   for (const m of app.matchAll(new RegExp(`\\btr\\((?:[^'(),]*\\? )?${K}(?: : ${K})?`, 'g'))) { used.add(m[1]); if (m[2]) used.add(m[2]) }
   for (const key of used) assert.ok(Object.hasOwn(STRINGS.en, key), 'unknown key ' + key)
   for (const m of app.matchAll(/'(theme\.[a-z]+)'/g)) used.add(m[1]) // looked up through the THEMES table
-  // Keys built at runtime: 'live.' + state, 'field.' + name.
+  // Keys built at runtime: 'live.' + state, 'field.' + name, 'role.' + role, 'effort.' + effort.
   const dynamic = [...new Set([...app.matchAll(/\btr\('([a-z]+\.)' \+/g), ...app.matchAll(/const key = '([a-z]+\.)' \+/g)].map(m => m[1]))]
-  assert.deepEqual(dynamic.sort(), ['field.', 'live.'])
+  assert.deepEqual(dynamic.sort(), ['effort.', 'field.', 'live.', 'role.'])
   // i18n.js itself looks up the default column names by slug and the server error messages through its ERRORS table.
   for (const slug of COLUMNS) used.add('col.' + slug)
   for (const [, key] of ERRORS) { assert.ok(Object.hasOwn(STRINGS.en, key), 'unknown key ' + key); used.add(key) }

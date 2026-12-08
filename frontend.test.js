@@ -43,7 +43,7 @@ function app({ storageFails = false, languages = ['en-US'], stored = {} } = {}) 
   })
   // Only replace browser-only import and automatic startup; all app logic is unchanged.
   vm.runInContext(i18nSource, context) // a classic script in the page, loaded before the app module
-  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon, switchLang, describe, time, feedItem, i18n, loadBoard, api, renderSettings }', context)
+  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon, switchLang, describe, time, feedItem, i18n, loadBoard, api, renderSettings, titleTag, withTag, ROLE_MODELS, AGENT_TAGS }', context)
   const api = context.app
   api.S.me = { id: 7, name: 'viewer' }; api.S.board = { projects: [], users: [] }
   api.S.f = { q: '', project: '', assignee: '' }
@@ -315,4 +315,35 @@ test('history shows old and new values; events without them look as before', () 
   assert.equal(text(edited({ field: 'links', from: ['https://a.io/1', 'https://a.io/2'], to: ['https://a.io/2', 'https://a.io/1'] })), 'изменил(а) ссылки')
   const long = edited({ field: 'title', from: 'x'.repeat(500), to: 'y' })
   assert.ok(text(long).length < 100); assert.ok(text(long, true).includes('x'.repeat(500))) // the feed is short, the ticket complete
+})
+
+test('role, model and effort pickers read and write only their own tag in the title', () => {
+  const { titleTag, withTag } = app()
+  const t = '[Деньги] [2.0] Fix stops [FABLE] [opus] [xhigh]'
+  assert.deepEqual(['role', 'model', 'effort'].map(k => titleTag(t, k)), ['money', 'fable', 'xhigh']) // the first one counts
+  assert.deepEqual(['role', 'model', 'effort'].map(k => titleTag('Plain [ high ] x', k)), ['', '', 'high'])
+  assert.equal(withTag(t, 'model', 'haiku'), '[haiku] [Деньги] [2.0] Fix stops [xhigh]') // every model tag goes, one comes back
+  assert.equal(withTag(t, 'model', ''), '[Деньги] [2.0] Fix stops [xhigh]')
+  assert.equal(withTag(t, 'role', 'text'), '[текст] [2.0] Fix stops [FABLE] [opus] [xhigh]')
+  assert.equal(withTag(t, 'effort', 'max'), '[max] [Деньги] [2.0] Fix stops [FABLE] [opus]')
+  assert.equal(withTag('Fix', 'effort', 'low'), '[low] Fix')
+  assert.equal(withTag('[money] x', 'role', 'money'), '[деньги] x')
+  assert.equal(withTag('a [maximum] [gpt] b', 'model', 'opus'), '[opus] a [maximum] [gpt] b') // unknown tags are text
+  assert.equal(withTag('[fable] [high]', 'model', 'opus'), '[opus] [high]')
+  assert.throws(() => withTag('[fable]', 'model', ''), /title/i) // an empty title is refused here, not by the server
+  for (const kind of ['role', 'model', 'effort']) for (const title of [t, 'x', '[opus] y'])
+    for (const key of ['', ...Object.keys(app().AGENT_TAGS[kind])]) assert.equal(titleTag(withTag(title, kind, key), kind), key, `${kind} ${key} ${title}`)
+})
+
+test('settings list the models of every role with their tags and translated efforts', async () => {
+  const a = app({ languages: ['ru'] }), sdlg = a.document.querySelector('#settings')
+  a.respond(200, Object.assign([], { columns: [], projects: [], plan: null, max_workers: null, project_roles: {}, updated_at: null }))
+  a.S.tab = 'agents'
+  await a.renderSettings()
+  const text = sdlg.textContent
+  assert.match(text, /Модели по ролям/)
+  assert.match(text, /Деньги: проверка\[деньги\]Fable · высокая → Opus · очень высокая/)
+  assert.match(text, /Текст\[текст\]Sonnet · средняя → Haiku · средняя → Opus · низкая/)
+  assert.match(text, /\[fable\] \[opus\]/)
+  assert.equal(Object.keys(a.ROLE_MODELS).length, 6)
 })

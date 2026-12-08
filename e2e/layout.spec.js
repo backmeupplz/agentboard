@@ -359,6 +359,36 @@ for (const width of [320, 390, 1200]) {
   })
 }
 
+for (const width of [320, 1200]) {
+  test('role, model and effort pickers write their tag into the title at ' + width + 'px', async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 800 })
+    await page.addInitScript(() => localStorage.setItem('lang', 'ru'))
+    await board(page, [{ ...ticket42, title: '[opus] Fix stops' }])
+    await page.locator('.card').click()
+    const dlg = page.locator('#ticket')
+    const pick = async (label, value) => {
+      const sent = page.waitForRequest(r => r.method() === 'PATCH')
+      await dlg.getByRole('combobox', { name: label, exact: true }).selectOption(value)
+      return (await sent).postDataJSON()
+    }
+    await expect(dlg.getByRole('combobox', { name: 'Модель', exact: true })).toHaveValue('opus')
+    expect(await pick('Модель', 'fable')).toEqual({ title: '[fable] Fix stops' })
+    await expect(dlg.locator('.title-input')).toHaveValue('[fable] Fix stops')
+    expect(await pick('Глубина', 'max')).toEqual({ title: '[max] [fable] Fix stops' })
+    expect(await pick('Роль', 'money')).toEqual({ title: '[деньги] [max] [fable] Fix stops' })
+    expect(await pick('Модель', '')).toEqual({ title: '[деньги] [max] Fix stops' })
+    await expect(dlg.getByRole('combobox', { name: 'Модель', exact: true })).toHaveValue('')
+    await expect(dlg.getByRole('combobox', { name: 'Глубина', exact: true })).toHaveValue('max')
+    // Two quick picks, the second before the first is saved: both tags end up in the title.
+    await page.route('http://board.test/api/tickets/42', async r => { if (r.request().method() === 'PATCH') await new Promise(ok => setTimeout(ok, 400)); await r.fallback() })
+    await dlg.getByRole('combobox', { name: 'Модель', exact: true }).selectOption('sonnet')
+    await dlg.getByRole('combobox', { name: 'Глубина', exact: true }).selectOption('low')
+    await expect(dlg.locator('.title-input')).toHaveValue('[low] [sonnet] [деньги] Fix stops')
+    await page.screenshot({ path: info.outputPath('pickers.png') })
+    expect(await dlg.evaluate(d => d.scrollWidth <= d.clientWidth)).toBe(true)
+  })
+}
+
 test('long old and new values do not widen the activity panel', async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 800 })
   await board(page, [busyTicket])
