@@ -338,6 +338,8 @@ test('role, model and effort pickers read and write only their own tag in the ti
   assert.throws(() => withTag('[[fable]high] x', 'model', 'opus'), /by hand/)
   assert.throws(() => withTag('[fable][[high]max] x', 'effort', ''), /by hand/)
   assert.equal(withTag('a\tb  [opus] c', 'model', 'fable'), '[fable] a\tb c') // only the spaces the tag leaves go
+  assert.throws(() => withTag('[' + ' '.repeat(15) + 'urgent] fix [opus]', 'model', 'fable'), /by hand/) // would become [ urgent]
+  assert.equal(withTag('[2.0  beta] [srochno] x [opus]', 'model', 'fable'), '[fable] [2.0 beta] [srochno] x') // other text may change
   for (const kind of ['role', 'model', 'effort']) for (const title of [t, 'x', '[opus] y'])
     for (const key of ['', ...Object.keys(app().AGENT_TAGS[kind])]) assert.equal(titleTag(withTag(title, kind, key), kind), key, `${kind} ${key} ${title}`)
 })

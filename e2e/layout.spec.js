@@ -362,6 +362,7 @@ for (const width of [320, 390, 1200]) {
 
 for (const width of [320, 1200]) {
   test('role, model and effort pickers write their tag into the title at ' + width + 'px', async ({ page }, info) => {
+    test.setTimeout(60_000) // many saves, some of them slowed down on purpose
     await page.setViewportSize({ width, height: 800 })
     await page.addInitScript(() => localStorage.setItem('lang', 'ru'))
     await board(page, [{ ...ticket42, title: '[opus] Fix stops' }])
@@ -390,6 +391,21 @@ for (const width of [320, 1200]) {
     await dlg.locator('.title-input').press('Enter')
     await expect.poll(() => page.evaluate(() => document.querySelector('#ticket .title-input').value)).toBe('[low] [sonnet] [деньги] Fix all the stops')
     expect(await pick('Модель', 'fable')).toEqual({ title: '[fable] [low] [деньги] Fix all the stops' })
+    await expect(dlg.locator('.title-input')).toHaveValue('[fable] [low] [деньги] Fix all the stops') // saved: nothing in flight
+    // A title edit made while a pick is still saving keeps the picked tag. The pick's save is held until the edit is done.
+    let release
+    const held = new Promise(ok => { release = ok })
+    const hold = async r => { if (r.request().method() === 'PATCH') await held; await r.fallback() }
+    await page.route('http://board.test/api/tickets/42', hold)
+    const picked = page.waitForRequest(r => r.method() === 'PATCH')
+    await dlg.getByRole('combobox', { name: 'Модель', exact: true }).selectOption('opus')
+    await picked
+    await dlg.locator('.title-input').fill('[fable] [low] [деньги] Fix every stop')
+    await dlg.locator('.title-input').press('Enter')
+    release()
+    await page.unroute('http://board.test/api/tickets/42', hold)
+    await expect(dlg.locator('.title-input')).toHaveValue('[opus] [low] [деньги] Fix every stop')
+    await expect(dlg.getByRole('combobox', { name: 'Модель', exact: true })).toHaveValue('opus')
     // A pick the board refuses puts the picker back to what the title says.
     await dlg.locator('.title-input').fill('[haiku]')
     await dlg.locator('.title-input').press('Enter')

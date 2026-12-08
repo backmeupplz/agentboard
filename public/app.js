@@ -414,6 +414,10 @@ const TAG_RE = /\[([^[\]]{1,20})\]/g // as roles.title_tags
 // Python's str.strip() set, which differs from JS trim() (control characters, U+0085, no U+FEFF).
 const PY_SPACE = /^[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t\n\v\f\r\x1c-\x1f \x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g
 const tagKey = (kind, word) => Object.keys(AGENT_TAGS[kind]).find(k => AGENT_TAGS[kind][k].includes(word.replace(PY_SPACE, '').toLowerCase()))
+const URGENT = ['срочно', 'urgent'] // roles.URGENT
+// Every tag the dispatcher acts on, except those of one kind, in order.
+const meaningful = (title, except) => [...title.matchAll(TAG_RE)].map(m => m[1].replace(PY_SPACE, '').toLowerCase())
+  .filter(w => URGENT.includes(w) || Object.keys(AGENT_TAGS).some(k => k !== except && tagKey(k, w))).join('\n')
 const titleTag = (title, kind) => { for (const m of title.matchAll(TAG_RE)) { const k = tagKey(kind, m[1]); if (k) return k } return '' }
 // Drops every tag of this kind and puts the chosen one first; the rest of the title is left as it was.
 function withTag(title, kind, key) {
@@ -421,7 +425,7 @@ function withTag(title, kind, key) {
   const next = ((key ? `[${AGENT_TAGS[kind][key][0]}] ` : '') + rest).trim()
   if (!next) throw new Error(tr('new.titleRequired')) // the title was only this tag
   // Odd brackets such as "[[fable]high]" can turn into another tag once one is removed: then leave it to a hand edit.
-  for (const k of Object.keys(AGENT_TAGS)) if (titleTag(next, k) !== (k === kind ? key : titleTag(title, k))) throw new Error(tr('ticket.tagByHand'))
+  if (titleTag(next, kind) !== key || meaningful(next, kind) !== meaningful(title, kind)) throw new Error(tr('ticket.tagByHand'))
   return next
 }
 // What each role runs on with the Max plan, first choice first (roles.ROLES). On Pro Fable moves to the end of each list.
@@ -472,8 +476,20 @@ async function openTicket(id) {
   const title = h('textarea', { class: 'title-input', rows: 1, 'aria-label': tr('ticket.title'), oninput: () => fitTitle(),
     onkeydown: e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); title.blur() } },
     onchange: () => {
-      const text = title.value.replace(/\s+/g, ' ').trim() // read now: a redraw may replace the box before its turn comes
-      if (text) { title.value = title.dataset.was = text; fitTitle(); inTurn(async () => { await patch({ title: text }); if (title !== document.activeElement) { title.value = title.dataset.was = t.title; fitTitle() } }) }
+      const text = title.value.replace(/\s+/g, ' ').trim(), base = title.dataset.was // read now: a redraw may replace the box before its turn
+      if (!text) return
+      title.value = title.dataset.was = text; fitTitle()
+      inTurn(async () => {
+        // A pick saved after this draft began, whose tag the draft left alone, stays: an edit must not undo a pick.
+        let next = text
+        for (const k of Object.keys(AGENT_TAGS)) {
+          const saved = titleTag(t.title, k)
+          if (titleTag(text, k) === titleTag(base, k) && titleTag(next, k) !== saved) try { next = withTag(next, k, saved) } catch {}
+        }
+        await patch({ title: next })
+        if (title !== document.activeElement) { title.value = title.dataset.was = t.title; fitTitle() }
+        showTags()
+      })
     } })
   const pill = h('span', { class: 'pill' }), createdBy = h('div', { class: 'dim' }), repo = h('div')
   projects.el.append(repo); projects.el.classList.add('ticket-projects')
@@ -551,7 +567,8 @@ async function openTicket(id) {
       // Far from the close button, so a slip of the thumb can't hit it.
       h('div', { class: 'ticket-delete' }, h('button', { type: 'button', class: 'btn ghost danger',
         onclick: attempt(async () => { if (confirm(tr('ticket.deleteConfirm', { id, title: t.title }))) await api('DELETE', '/tickets/' + id) }) }, icon('trash-2'), tr('ticket.delete'))))))
-  dlg.refresh = async () => { const fresh = await api('GET', '/tickets/' + id); if (openId === id) { render(fresh); showContext() } }
+  // A reply that left before a save and arrived after it is older than what the dialog holds: drop it.
+  dlg.refresh = async () => { const fresh = await api('GET', '/tickets/' + id); if (openId === id && !(fresh.updated_at < t.updated_at)) { render(fresh); showContext() } }
   dlg.onscroll = showContext
   if (!dlg.open) dlg.showModal()
   fitTitle() // it has a height only once it is on screen
