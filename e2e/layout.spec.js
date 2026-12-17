@@ -12,13 +12,18 @@ const projects = [project, 'Radiant', 'todorant', 'abs+', 'plainwallet', 'quilca
 const colors = ['#7c8cff', '#e0a030', '#3fb37f', '#6e7cff', '#d4537e', '#36a3d9', '#e5533d']
 const ticket42 = { id: 42, title, column: 'in-progress', project, projects: [project, 'Radiant'], assignee: user, assignee_id: 7, position: 0 }
 
-async function board(page, list = [ticket42]) {
+// Another board, with its own columns; only used when a test passes boards.
+const opsColumns = [{ name: 'Triage', slug: 'triage', count: 1 }, { name: 'Doing', slug: 'doing', count: 0 }]
+
+async function board(page, list = [ticket42], boards = [{ name: 'main' }]) {
   const tickets = new Map(list.map(t => [t.id, { ...t, updated_at: new Date().toISOString() }]))
   await page.route('http://board.test/**', async route => {
-    const url = new URL(route.request().url()), path = url.pathname, one = /^\/api\/tickets\/(\d+)$/.exec(path)
+    const url = new URL(route.request().url()), path = url.pathname, one = /^\/api\/tickets\/(\d+)$/.exec(path), on = url.searchParams.get('board') ?? ''
     if (path === '/api/me') return route.fulfill({ json: { id: 7, name: user } })
-    if (path === '/api/board') return route.fulfill({ json: { columns, projects: projects.map((name, i) => ({ name, color: colors[i] })), users: [{ id: 7, name: user, kind: 'agent' }] } })
-    if (path === '/api/tickets') return route.fulfill({ json: [...tickets.values()].filter(t => t.column === url.searchParams.get('column')) })
+    if (path === '/api/boards') return route.fulfill({ json: boards })
+    if (path === '/api/users') return route.fulfill({ json: [{ id: 7, name: user, kind: 'agent', has_key: true }] })
+    if (path === '/api/board') return route.fulfill({ json: { columns: on ? opsColumns : columns, projects: projects.map((name, i) => ({ name, color: colors[i] })), users: [{ id: 7, name: user, kind: 'agent' }] } })
+    if (path === '/api/tickets') return route.fulfill({ json: [...tickets.values()].filter(t => t.column === url.searchParams.get('column') && (t.board ?? '') === on) })
     if (one) {
       const t = tickets.get(+one[1])
       if (route.request().method() === 'PATCH') Object.assign(t, route.request().postDataJSON())
@@ -35,7 +40,7 @@ async function board(page, list = [ticket42]) {
   await expect(page.locator('.col')).toHaveCount(4)
   // Reveal the populated lane so lazy loading works even on phone viewports.
   await page.locator('.col').nth(1).scrollIntoViewIfNeeded()
-  await expect(page.locator('.card')).toHaveCount(list.length)
+  await expect(page.locator('.card')).toHaveCount(list.filter(t => !t.board).length) // the default board's
 }
 
 for (const width of [320, 390, 640, 720, 721, 850, 1024, 1920]) {
@@ -142,6 +147,47 @@ for (const width of [320, 390, 1400]) {
     }
     if (width <= 390) expect(Math.max(...cards.map(c => c.rows))).toBeGreaterThan(1) // the six-chip cards really wrap here
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  })
+}
+
+// One board: no switcher, so the header looks as it always did. Two: a labelled switcher that fits the header,
+// switches columns and tickets, and is remembered for this viewer.
+for (const width of [390, 1280]) {
+  test('the board switcher shows only with several boards, fits the header and is remembered at ' + width + 'px', async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 })
+    await board(page)
+    await expect(page.locator('#f-board')).toBeHidden()
+    await page.unrouteAll()
+    const opsTicket = { ...ticket42, id: 77, title: 'Ops ticket', column: 'triage', board: 'ops' }
+    await board(page, [ticket42, opsTicket], [{ name: 'main' }, { name: 'ops' }])
+    const select = page.getByRole('combobox', { name: 'Board' })
+    await expect(select).toBeVisible()
+    await expect(select.locator('option')).toHaveText(['main', 'ops'])
+    await select.selectOption({ label: 'ops' })
+    await expect(page.locator('.col-head')).toHaveText(['Triage1', 'Doing0'])
+    await expect(page.locator('.card')).toHaveText(/Ops ticket/)
+    expect(new URL(page.url()).searchParams.get('board')).toBe('ops')
+    await page.screenshot({ path: info.outputPath('switcher.png') })
+    const fits = await page.evaluate(() => ({ page: document.documentElement.scrollWidth,
+      controls: [...document.querySelectorAll('header button, header select, header input')].filter(e => e.offsetParent).map(e => e.getBoundingClientRect()).map(r => [r.left, r.right]) }))
+    expect(fits.page).toBe(width)
+    for (const [left, right] of fits.controls) { expect(left).toBeGreaterThanOrEqual(0); expect(right).toBeLessThanOrEqual(width) }
+    await page.goto('http://board.test/') // no ?board=: the last board this viewer picked
+    await expect(select).toHaveValue('ops')
+    await expect(page.locator('.col-head')).toHaveText(['Triage1', 'Doing0'])
+    await page.getByRole('button', { name: 'Settings' }).click()
+    await page.locator('#settings').getByRole('button', { name: 'Boards' }).click()
+    await expect(page.getByRole('textbox', { name: 'Board name', exact: true })).toHaveCount(2)
+    await expect(page.getByRole('button', { name: 'Delete board' })).toHaveCount(1) // the default board stays
+    await page.screenshot({ path: info.outputPath('settings.png') })
+    expect(await page.locator('#settings').evaluate(d => d.scrollWidth <= d.clientWidth && d.getBoundingClientRect().right <= innerWidth)).toBe(true)
+    await page.locator('#settings').getByRole('button', { name: 'Columns' }).click()
+    await expect(page.locator('#settings')).toContainText('Columns of the ops board')
+    await expect(page.getByRole('textbox', { name: 'Column name', exact: true })).toHaveCount(2)
+    await page.keyboard.press('Escape')
+    await select.selectOption({ label: 'main' })
+    await expect(page.locator('.col')).toHaveCount(4)
+    expect(new URL(page.url()).search).toBe('')
   })
 }
 

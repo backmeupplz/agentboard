@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentboard-'))
 const srv = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT: '0', DATA_DIR: dir } })
@@ -189,6 +190,7 @@ test('project auth does not grant administrative privileges', async () => {
     ['POST', '/api/columns', { name: 'Forbidden' }], ['PATCH', '/api/columns/to-do', { name: 'Forbidden' }], ['DELETE', '/api/columns/to-do'],
     ['POST', '/api/users', { kind: 'agent', name: 'forbidden' }], ['POST', '/api/users/astra/key'], ['DELETE', '/api/users/astra'],
     ['DELETE', '/api/tickets/1'],
+    ['POST', '/api/boards', { name: 'forbidden' }], ['PATCH', '/api/boards/main', { name: 'forbidden' }], ['DELETE', '/api/boards/main'],
   ]
   for (const [method, p, body] of adminWrites) {
     assert.equal((await req(method, p, { auth: key, body })).status, 403)
@@ -325,8 +327,152 @@ test('migration: an existing board keeps every ticket\'s project and gets Extern
     }
     const after = new DatabaseSync(path.join(old, 'board.db'))
     assert.deepEqual(after.prepare('SELECT ticket_id, project_id, pos FROM ticket_projects').all().map(r => ({ ...r })), [{ ticket_id: 5, project_id: 1, pos: 0 }])
-    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 2)
+    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 3)
     assert.deepEqual(after.prepare('SELECT slug FROM columns ORDER BY position').all().map(r => r.slug), ['to-do', 'in-review', 'external-block', 'done'])
+    after.close()
+  } finally { fs.rmSync(old, { recursive: true, force: true }) }
+})
+
+test('boards: each has its own columns and tickets, and the default board is unchanged', async () => {
+  const get = async (p, auth = key) => (await req('GET', p, { auth })).data
+  const status = async (method, p, body, auth = key) => (await req(method, p, { auth, body })).status
+  assert.deepEqual(await get('/api/boards'), [{ name: 'main' }])
+  const before = { board: await get('/api/board'), tickets: await get('/api/tickets?limit=500&full=1'), todo: await get('/api/tickets?column=to-do') }
+  assert.deepEqual(await get('/api/board?board=MAIN'), before.board) // naming the default board is the same as omitting it
+
+  // Boards, like columns, are managed by humans; a new one starts with the standard columns.
+  assert.equal(await status('POST', '/api/boards', { name: 'ops' }), 403)
+  assert.deepEqual(await req('POST', '/api/boards', { auth: human, body: { name: 'ops' } }).then(r => [r.status, r.data]), [201, { name: 'ops' }])
+  for (const name of ['OPS', 'MAIN']) assert.equal(await status('POST', '/api/boards', { name }, human), 409)
+  for (const name of [undefined, '', '.', '..', 'has space', 'a/b', 'x'.repeat(65), 5]) assert.equal(await status('POST', '/api/boards', { name }, human), 400)
+  assert.deepEqual(await get('/api/boards'), [{ name: 'main' }, { name: 'ops' }])
+  const ops = await get('/api/board?board=ops')
+  assert.deepEqual(ops.columns, ['To Do', 'In Progress', 'In Review', 'External block', 'Done'].map((name, i) => ({ slug: ['to-do', 'in-progress', 'in-review', 'external-block', 'done'][i], name, count: 0 })))
+  assert.deepEqual([ops.projects, ops.users], [before.board.projects, before.board.users]) // projects and people are shared
+  assert.equal(await status('GET', '/api/board?board=nope'), 400)
+  assert.equal(await status('GET', '/api/tickets?board=nope'), 400)
+
+  // Columns of one board don't touch the other; slugs repeat across boards.
+  assert.equal(await status('POST', '/api/columns', { name: 'Triage', board: 'ops' }, human), 201)
+  assert.equal(await status('PATCH', '/api/columns/triage?board=ops', { index: 0 }, human), 200)
+  assert.equal(await status('PATCH', '/api/columns/triage', { index: 0 }, human), 400) // not on the default board
+  assert.equal(await status('POST', '/api/columns', { name: 'Triage', board: 'ops' }, human), 409)
+  assert.equal(await status('DELETE', '/api/columns/to-do?board=ops', undefined, human), 200)
+  assert.deepEqual((await get('/api/board?board=ops')).columns.map(c => c.slug), ['triage', 'in-progress', 'in-review', 'external-block', 'done'])
+  assert.deepEqual(await get('/api/board'), before.board)
+
+  // Tickets: created on a board, numbered globally, listed only on their board, readable and writable by number alone.
+  let r = await req('POST', '/api/tickets', { auth: key, body: { title: 'Ops ticket', board: 'ops' } })
+  assert.equal(r.status, 201)
+  const t = r.data
+  assert.deepEqual([t.column, t.board], ['triage', 'ops']) // the board's first column
+  assert.ok(t.id > Math.max(...before.tickets.map(x => x.id)))
+  assert.equal(await status('POST', '/api/tickets', { title: 'x', column: 'triage' }), 400) // the default board has no triage
+  assert.equal(await status('POST', '/api/tickets', { title: 'x', board: 'nope' }), 400)
+  assert.deepEqual(await get('/api/tickets?limit=500&full=1'), before.tickets)
+  assert.deepEqual(await get('/api/tickets?column=to-do'), before.todo)
+  assert.deepEqual((await get('/api/board')).columns, before.board.columns)
+  assert.deepEqual((await get('/api/tickets?board=ops')).map(x => x.id), [t.id])
+  assert.equal(await status('GET', '/api/tickets?board=ops&column=to-do'), 400) // ops has no to-do column any more
+  assert.equal((await get('/api/tickets/' + t.id)).board, 'ops')
+  r = await req('PATCH', '/api/tickets/' + t.id, { auth: key, body: { if_column: 'triage', column: 'in-progress', assignee: 'me', comment: 'mine' } })
+  assert.deepEqual([r.status, r.data.column, r.data.board], [200, 'in-progress', 'ops'])
+  assert.equal(await status('PATCH', '/api/tickets/' + t.id, { if_column: 'to-do', column: 'done' }), 409)
+  assert.equal(await status('PATCH', '/api/tickets/' + t.id, { column: 'triage', board: 'main' }), 400) // no moves between boards
+  assert.equal(await status('PATCH', '/api/tickets/' + t.id, { board: 'OPS', comment: 'same board is fine' }), 200)
+  assert.equal(await status('POST', `/api/tickets/${t.id}/comments`, { body: 'hi' }), 201)
+  assert.equal((await get('/api/board?board=ops')).columns.find(c => c.slug === 'in-progress').count, 1)
+  const main = (await req('POST', '/api/tickets', { auth: key, body: { title: 'Main again' } })).data
+  assert.ok(main.id > t.id)
+  assert.ok(!('board' in main) && !('board' in (await get('/api/tickets/' + main.id))))
+  assert.equal(await status('PATCH', '/api/tickets/' + main.id, { column: 'triage' }), 400) // validated against the ticket's own board
+  assert.equal(await status('DELETE', '/api/tickets/' + main.id, undefined, human), 200)
+
+  // The CLI: --board on ls, new and board, and kb boards.
+  const kb = (...args) => JSON.parse(execFileSync(process.execPath, ['bin/kb.mjs', ...args], { env: { ...process.env, AGENTBOARD_URL: base, AGENTBOARD_KEY: key }, input: '' }))
+  assert.deepEqual(kb('boards'), [{ name: 'main' }, { name: 'ops' }])
+  const made = kb('new', 'CLI', 'ops', '--board', 'ops', '--column', 'done')
+  assert.deepEqual([made.board, made.column], ['ops', 'done'])
+  assert.deepEqual(kb('ls', '--board', 'ops', '--column', 'done').map(x => x.id), [made.id])
+  assert.equal(kb('board', '--board', 'ops').columns.find(c => c.slug === 'done').count, 1)
+  assert.deepEqual(kb('board'), before.board)
+
+  // Renaming follows through to tickets; a board with tickets, or the default board, can't be deleted.
+  assert.equal(await status('PATCH', '/api/boards/ops', { name: 'ops2' }), 403)
+  assert.deepEqual((await req('PATCH', '/api/boards/ops', { auth: human, body: { name: 'ops2' } })).data, { name: 'ops2' })
+  assert.equal(await status('PATCH', '/api/boards/ops2', { name: 'main' }, human), 409)
+  assert.equal(await status('PATCH', '/api/boards/gone', { name: 'x' }, human), 404)
+  assert.equal((await get('/api/tickets/' + t.id)).board, 'ops2')
+  assert.equal(await status('DELETE', '/api/boards/ops2', undefined, human), 409)
+  assert.equal(await status('DELETE', '/api/boards/main', undefined, human), 409)
+  for (const id of [t.id, made.id]) assert.equal(await status('DELETE', '/api/tickets/' + id, undefined, human), 200)
+  assert.equal(await status('DELETE', '/api/boards/ops2', undefined, human), 200)
+  assert.equal(await status('GET', '/api/board?board=ops2'), 400)
+  assert.deepEqual(await get('/api/boards'), [{ name: 'main' }])
+  // The default board can be renamed and stays the default.
+  assert.equal(await status('PATCH', '/api/boards/main', { name: 'primary' }, human), 200)
+  assert.deepEqual([await get('/api/boards'), await get('/api/board')], [[{ name: 'primary' }], before.board])
+  assert.equal(await status('PATCH', '/api/boards/primary', { name: 'main' }, human), 200)
+  assert.deepEqual(await get('/api/tickets?limit=500&full=1'), before.tickets)
+})
+
+test('migration v3: a 0.1.13 database becomes the default board, unchanged', async () => {
+  const old = fs.mkdtempSync(path.join(os.tmpdir(), 'agentboard-v2-'))
+  const iso = ms => new Date(ms).toISOString()
+  try {
+    // The 0.1.13 schema (user_version 2), with tickets in several columns, projects, comments and an agent key.
+    const db = new DatabaseSync(path.join(old, 'board.db'))
+    db.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE users(id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('human','agent')), name TEXT NOT NULL UNIQUE COLLATE NOCASE, email TEXT UNIQUE COLLATE NOCASE, pass TEXT, key_hash TEXT UNIQUE, created_at INTEGER NOT NULL);
+      CREATE TABLE sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, created_at INTEGER NOT NULL);
+      CREATE TABLE columns(id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, position REAL NOT NULL);
+      CREATE TABLE projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, color TEXT NOT NULL, repo TEXT);
+      CREATE TABLE tickets(id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', column_id INTEGER NOT NULL REFERENCES columns,
+        project_id INTEGER REFERENCES projects ON DELETE SET NULL, assignee_id INTEGER REFERENCES users ON DELETE SET NULL, links TEXT NOT NULL DEFAULT '[]',
+        position REAL NOT NULL, created_by INTEGER REFERENCES users ON DELETE SET NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE INDEX tickets_column ON tickets(column_id, position);
+      CREATE TABLE ticket_projects(ticket_id INTEGER NOT NULL REFERENCES tickets ON DELETE CASCADE, project_id INTEGER NOT NULL REFERENCES projects ON DELETE CASCADE, pos INTEGER NOT NULL, PRIMARY KEY(ticket_id, project_id));
+      CREATE TABLE events(id INTEGER PRIMARY KEY, ticket_id INTEGER REFERENCES tickets ON DELETE CASCADE, user_id INTEGER REFERENCES users ON DELETE SET NULL, type TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL);
+      CREATE TABLE files(name TEXT PRIMARY KEY, original TEXT NOT NULL, size INTEGER NOT NULL, user_id INTEGER REFERENCES users ON DELETE SET NULL, created_at INTEGER NOT NULL);
+      INSERT INTO users VALUES (1, 'human', 'nikita', 'n@x.io', 'x:y', NULL, 1), (2, 'agent', 'worker', NULL, NULL, '${createHash('sha256').update('ab_old').digest('hex')}', 2);
+      INSERT INTO columns VALUES (1, 'To Do', 'to-do', 0), (2, 'In Progress', 'in-progress', 1), (3, 'In Review', 'in-review', 2), (7, 'External block', 'external-block', 2.5), (4, 'Done', 'done', 3);
+      INSERT INTO projects VALUES (1, 'veydrift', '#6e7cff', 'https://git.borodutch.com/o/r'), (2, 'radiant', '#b8a2ff', NULL);
+      INSERT INTO tickets VALUES (40, 'Claimed', 'body', 2, 1, 2, '["https://git.borodutch.com/o/r/pulls/7"]', -5, 1, 1000, 2000),
+        (41, 'Waiting', '', 7, NULL, NULL, '[]', -6, 2, 1000, 3000), (43, 'Open', '', 1, 2, NULL, '[]', -7, 1, 1000, 4000);
+      INSERT INTO ticket_projects VALUES (40, 1, 0), (40, 2, 1), (43, 2, 0);
+      INSERT INTO events VALUES (1, 40, 1, 'created', '', 1000), (2, 40, 2, 'moved', 'To Do → In Progress', 2000), (3, 41, 2, 'comment', '## External block', 3000);
+      PRAGMA user_version=2;`)
+    const dump = d => Object.fromEntries(['tickets', 'ticket_projects', 'events', 'projects', 'users'].map(t => [t, d.prepare(`SELECT * FROM ${t} ORDER BY 1, 2`).all().map(r => ({ ...r }))]))
+    const columns = d => d.prepare('SELECT id, name, slug, position FROM columns ORDER BY position').all().map(r => ({ ...r }))
+    const data = dump(db), cols = columns(db)
+    db.close()
+    const boot = async () => {
+      const s = spawn(process.execPath, ['server.js'], { env: { ...process.env, PORT: '0', DATA_DIR: old } })
+      const url = await new Promise((resolve, reject) => { s.stdout.on('data', d => { const m = /agentboard on (\S+)/.exec(d); if (m) resolve(m[1]) }); s.on('exit', reject) })
+      return { url, stop: () => { s.kill(); return new Promise(r => s.on('exit', r)) } }
+    }
+    for (let run = 0; run < 2; run++) { // a second start must not change anything
+      const s = await boot()
+      const call = async p => (await fetch(s.url + p, { headers: { Authorization: 'Bearer ab_old' } })).json()
+      assert.deepEqual(await call('/api/boards'), [{ name: 'main' }])
+      assert.deepEqual((await call('/api/board')).columns, [['to-do', 'To Do', 1], ['in-progress', 'In Progress', 1], ['in-review', 'In Review', 0], ['external-block', 'External block', 1], ['done', 'Done', 0]]
+        .map(([slug, name, count]) => ({ slug, name, count })))
+      assert.deepEqual((await call('/api/tickets?column=in-progress&full=1'))[0], { id: 40, title: 'Claimed', body: 'body', column: 'in-progress', project: 'veydrift', projects: ['veydrift', 'radiant'],
+        assignee: 'worker', assignee_id: 2, links: ['https://git.borodutch.com/o/r/pulls/7'], position: -5, created_by: 'nikita', created_at: iso(1000), updated_at: iso(2000) })
+      assert.deepEqual((await call('/api/tickets')).map(t => t.id), [43, 41, 40])
+      assert.deepEqual(Object.keys(await call('/api/tickets/41')), ['id', 'title', 'body', 'column', 'project', 'projects', 'assignee', 'assignee_id', 'links', 'position', 'created_by', 'created_at', 'updated_at', 'events'])
+      await s.stop()
+    }
+    const after = new DatabaseSync(path.join(old, 'board.db'))
+    after.exec('PRAGMA foreign_keys=ON')
+    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 3)
+    assert.deepEqual(after.prepare('PRAGMA foreign_key_check').all(), [])
+    assert.deepEqual(dump(after), data)
+    assert.deepEqual(columns(after), cols)
+    assert.deepEqual(after.prepare('SELECT DISTINCT board_id FROM columns').all().map(r => r.board_id), [1])
+    assert.deepEqual(after.prepare('SELECT * FROM boards').all().map(r => ({ ...r })), [{ id: 1, name: 'main' }])
+    // The rebuilt table still enforces its keys: a ticket can't point at a missing column.
+    assert.throws(() => after.exec("INSERT INTO tickets(title, column_id, position, created_at, updated_at) VALUES ('x', 99, 0, 1, 1)"), /FOREIGN KEY/)
     after.close()
   } finally { fs.rmSync(old, { recursive: true, force: true }) }
 })

@@ -4,11 +4,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 const HELP = `kb <command>            (env: AGENTBOARD_URL, AGENTBOARD_KEY; full API: kb docs)
-  board                                   columns (with counts), projects, users
+  board [--board b]                       columns (with counts), projects, users
+  boards                                  list boards (the first is the default; --board picks another)
   project <ls|show|new|set|rename|delete>   manage projects (agents and humans; kb project help)
-  ls [--column c] [--project p] [--assignee a|me|none] [--q text] [--limit n] [--offset n]
+  ls [--board b] [--column c] [--project p] [--assignee a|me|none] [--q text] [--limit n] [--offset n]
   show <id>                               ticket + timeline
-  new <title> [--column c] [--project p[,p2]] [--assignee a] [--link url]... [--body md]   body from stdin if piped
+  new <title> [--board b] [--column c] [--project p[,p2]] [--assignee a] [--link url]... [--body md]   body from stdin if piped
   set <id> [--title t] [--column c] [--project p[,p2]|none] [--assignee a|none] [--link url]... [--body md] [--comment md] [--if-column c]
                                           --project a,b gives a ticket several projects (the first is its main one)
   mv <id> <column> [comment]              move (and optionally comment)
@@ -32,7 +33,7 @@ Use -- before option-shaped names, with options first:
   kb project new --color "#aabbcc" -- --odd
   kb project rename -- --odd --renamed
 All arguments after -- are positional.
-Columns, users, API keys and ticket deletion remain human-only.`
+Boards, columns, users, API keys and ticket deletion remain human-only.`
 
 const URL_ = (process.env.AGENTBOARD_URL || 'http://127.0.0.1:3000').replace(/\/$/, '')
 const KEY = process.env.AGENTBOARD_KEY
@@ -63,7 +64,8 @@ const print = v => console.log(typeof v === 'string' ? v : JSON.stringify(v, nul
 const qs = o => { const p = new URLSearchParams(Object.entries(o).filter(([, v]) => v != null)); return p.size ? '?' + p : '' }
 
 const commands = {
-  board: () => call('GET', '/api/board'),
+  board: () => call('GET', '/api/board' + qs(opt)),
+  boards: () => call('GET', '/api/boards'),
   project: () => {
     const [action, name, newName] = pos
     if (!action || action === 'help') return PROJECT_HELP
@@ -81,7 +83,7 @@ const commands = {
   },
   ls: () => call('GET', '/api/tickets' + qs(opt)),
   show: () => call('GET', '/api/tickets/' + pos[0]),
-  new: () => call('POST', '/api/tickets', { title: pos.join(' '), body: opt.body ?? stdin(), column: opt.column, ...('project' in opt && projects(opt.project)), assignee: opt.assignee, links: opt.links }),
+  new: () => call('POST', '/api/tickets', { title: pos.join(' '), body: opt.body ?? stdin(), board: opt.board, column: opt.column, ...('project' in opt && projects(opt.project)), assignee: opt.assignee, links: opt.links }),
   set: () => { const { project, ...o } = opt; return call('PATCH', '/api/tickets/' + pos[0], { ...o, ...('assignee' in o && { assignee: none(o.assignee) }), ...(project !== undefined && projects(project)) }) },
   mv: () => call('PATCH', '/api/tickets/' + pos[0], { column: pos[1], comment: pos.slice(2).join(' ') || undefined }),
   comment: () => call('POST', `/api/tickets/${pos[0]}/comments`, { body: pos.slice(1).join(' ') || stdin() }),

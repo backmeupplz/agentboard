@@ -224,7 +224,7 @@ dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(3px); anim
   header { padding: 8px 10px; }
   header .brand .name, #btn-new span { display: none; }
   .search { order: 10; flex-basis: 100%; } .search input { width: 100%; }
-  #f-project, #f-assignee { max-width: 34vw; }
+  #f-board, #f-project, #f-assignee { max-width: 34vw; }
   #board { padding: 10px; }
   aside#activity.open { position: absolute; left: 0; right: 0; bottom: 0; height: 55%; width: auto; border-left: 0; border-top: 1px solid var(--line);
     box-shadow: 0 -12px 40px var(--shadow-dlg); border-radius: 16px 16px 0 0; animation: rise .25s var(--ease); z-index: 2; }
@@ -234,5 +234,6 @@ dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(3px); anim
 }
 .hint { font-size: 12px; }
 .tabs.kind { margin: 4px 0 10px; }
+@media (max-width: 480px) { .dlg-top .tabs .btn:not(.on) span { display: none; } } /* phones: only the open settings tab shows its name */
 .footnote { font-size: 12.5px; margin: 16px 0 0; }
 #settings { width: min(640px, calc(100vw - 32px)); }

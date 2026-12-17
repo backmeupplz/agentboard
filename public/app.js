@@ -61,8 +61,10 @@ async function api(method, url, body) {
   return data
 }
 
-const S = { me: null, board: null, cols: new Map(), cards: new Map(), gen: 0, tab: 'columns', newKind: 'agent',
-  f: Object.fromEntries(['q', 'project', 'assignee'].map(k => [k, new URLSearchParams(location.search).get(k) || ''])) }
+const S = { me: null, board: null, boards: [], cols: new Map(), cards: new Map(), gen: 0, tab: 'columns', newKind: 'agent',
+  f: Object.fromEntries(['q', 'project', 'assignee', 'board'].map(k => [k, new URLSearchParams(location.search).get(k) || ''])) }
+// The selected board: '' is the default (first) board. A ?board= link wins over the one this viewer used last.
+S.f.board ||= store.get('board') || ''
 
 // ---------- people & projects
 const userKind = name => S.board?.users.find(u => u.name === name)?.kind
@@ -121,7 +123,8 @@ function showAuth(setup) {
 const matches = t => {
   const { q, project, assignee } = S.f, eq = (a, b) => (a || '').toLowerCase() === b.toLowerCase()
   const id = /^#?(\d+)$/.exec(q.trim())
-  return (!project || (project === 'none' ? !projectsOf(t).length : projectsOf(t).some(p => eq(p, project))))
+  return (t.board || '') === (S.f.board || '') // tickets on the default board carry no `board`
+    && (!project || (project === 'none' ? !projectsOf(t).length : projectsOf(t).some(p => eq(p, project))))
     && (!assignee || (assignee === 'none' ? !t.assignee : eq(t.assignee, assignee)))
     && (!q || (id ? t.id === +id[1] : t.title.toLowerCase().includes(q.toLowerCase())))
 }
@@ -130,9 +133,12 @@ const observer = new IntersectionObserver(entries => entries.forEach(e => e.isIn
 
 async function loadBoard() {
   const gen = ++S.gen
+  const boards = await api('GET', '/boards')
+  // A remembered board may have been renamed or deleted since: fall back to the default one.
+  S.f.board = boards.find((b, i) => i && b.name.toLowerCase() === (S.f.board || '').toLowerCase())?.name ?? ''
   const board = await api('GET', '/board' + qs(S.f))
   if (gen !== S.gen) return
-  S.board = board
+  S.boards = boards; S.board = board
   renderFilters()
   S.cols.forEach(c => observer.unobserve(c.more)); S.cols.clear(); S.cards.clear()
   $('#board').replaceChildren(...board.columns.map(c => {
@@ -208,16 +214,20 @@ const refreshCounts = () => { clearTimeout(countsTimer); countsTimer = setTimeou
 }), 300) }
 
 function renderFilters() {
+  $('#f-board').hidden = S.boards.length < 2
+  $('#f-board').replaceChildren(...options(S.boards.map((b, i) => [i ? b.name : '', b.name]), S.f.board))
   $('#f-project').replaceChildren(...options([['', 'All projects'], ['none', 'No project'], ...S.board.projects.map(x => [x.name, x.name])], S.f.project))
   $('#f-assignee').replaceChildren(...options([['', 'Anyone'], ['none', 'Unassigned'], ...S.board.users.map(u => [u.name, u.name])], S.f.assignee))
 }
 function setFilter(k, v) {
   S.f[k] = v
   history.replaceState(null, '', location.pathname + qs(S.f) + location.hash)
-  loadBoard()
+  return loadBoard()
 }
+const setBoard = name => { store.set('board', name); return setFilter('board', name) }
 let qTimer
 $('#f-q').oninput = e => { clearTimeout(qTimer); qTimer = setTimeout(() => setFilter('q', e.target.value), 250) }
+$('#f-board').onchange = e => setBoard(e.target.value)
 $('#f-project').onchange = e => setFilter('project', e.target.value)
 $('#f-assignee').onchange = e => setFilter('assignee', e.target.value)
 setInterval(() => document.querySelectorAll('[data-time]').forEach(el => { el.textContent = ago(el.dataset.time) }), 60e3)
@@ -354,6 +364,8 @@ async function openTicket(id) {
   let t
   try { t = await api('GET', '/tickets/' + id) } catch (e) { openId = null; return toast(e.message) }
   if (openId !== id) return
+  // A ticket from another board (a link, the activity feed) opens on its own board, with that board's columns.
+  if ((t.board || '') !== (S.f.board || '')) { await setBoard(t.board || ''); if (openId !== id) return }
   const patch = async body => upsert(await api('PATCH', '/tickets/' + id, body))
   const sel = selects(t, attempt(e => patch({ [e.target.name]: e.target.value || null })))
   const projects = projectPicker(projectsOf(t), attempt(next => patch({ projects: next })))
@@ -416,7 +428,7 @@ $('#btn-new').onclick = () => {
   const c = composer({ rows: 6, label: 'Create', iconName: 'plus', placeholder: 'Description (markdown, paste or drop files)',
     onSubmit: async body => {
       if (!title.value.trim()) { title.focus(); throw new Error('Title is required') }
-      const t = await api('POST', '/tickets', { title: title.value.trim(), body, column: sel.column.value, projects: projects.get(), assignee: sel.assignee.value || null })
+      const t = await api('POST', '/tickets', { title: title.value.trim(), body, board: S.f.board || undefined, column: sel.column.value, projects: projects.get(), assignee: sel.assignee.value || null })
       upsert(t, true); location.hash = t.id
     }, onCancel: () => dlg.close() })
   dlg.replaceChildren(h('div', { class: 'dlg-top' }, h('b', {}, 'New ticket'), h('span', { class: 'grow' }), btn('x', 'Close', () => dlg.close())),
@@ -449,22 +461,34 @@ showTheme()
 const randomColor = () => '#' + [0, 0, 0].map(() => (96 + Math.random() * 144 | 0).toString(16)).join('')
 
 async function renderSettings(keyNotice) {
-  const [board, users] = await Promise.all([api('GET', '/board'), api('GET', '/users')])
+  const bq = qs({ board: S.f.board })
+  const [board, users, boards] = await Promise.all([api('GET', '/board' + bq), api('GET', '/users'), api('GET', '/boards')])
   const act = fn => attempt(async (...a) => { await fn(...a); await renderSettings() })
   const addForm = (onsubmit, ...fields) => h('form', { class: 'add', onsubmit: e => { e.preventDefault(); onsubmit() } }, ...fields, h('button', { class: 'btn primary' }, icon('plus'), 'Add'))
-  const tab = (key, iconName, label) => h('button', { type: 'button', class: 'btn' + (S.tab === key ? ' on' : ''), onclick: () => { S.tab = key; renderSettings() } }, icon(iconName), label)
+  const tab = (key, iconName, label) => h('button', { type: 'button', class: 'btn' + (S.tab === key ? ' on' : ''), title: label, 'aria-label': label,
+    'aria-pressed': S.tab === key ? 'true' : 'false', onclick: () => { S.tab = key; renderSettings() } }, icon(iconName), h('span', {}, label))
   const enc = encodeURIComponent
   let body
   if (S.tab === 'columns') {
     const name = h('input', { placeholder: 'New column name', required: true })
-    body = [h('div', { class: 'list' }, board.columns.map((c, i) => h('div', { class: 'item' },
-      h('input', { class: 'ghost-input grow', value: c.name, 'aria-label': 'Column name', onchange: act(e => api('PATCH', '/columns/' + c.slug, { name: e.target.value })) }),
+    body = [boards.length > 1 && h('p', { class: 'dim' }, 'Columns of the ', h('b', {}, S.f.board || boards[0].name), ' board'),
+      h('div', { class: 'list' }, board.columns.map((c, i) => h('div', { class: 'item' },
+      h('input', { class: 'ghost-input grow', value: c.name, 'aria-label': 'Column name', onchange: act(e => api('PATCH', '/columns/' + c.slug + bq, { name: e.target.value })) }),
       h('span', { class: 'count' }, c.count),
       h('div', { class: 'actions' },
-        btn('chevron-left', 'Move left', act(() => api('PATCH', '/columns/' + c.slug, { index: i - 1 })), 'ghost icon sm'),
-        btn('chevron-right', 'Move right', act(() => api('PATCH', '/columns/' + c.slug, { index: i + 1 })), 'ghost icon sm'),
-        btn('trash-2', 'Delete column', act(() => api('DELETE', '/columns/' + c.slug)), 'ghost icon sm danger'))))),
-      addForm(act(() => api('POST', '/columns', { name: name.value })), name)]
+        btn('chevron-left', 'Move left', act(() => api('PATCH', '/columns/' + c.slug + bq, { index: i - 1 })), 'ghost icon sm'),
+        btn('chevron-right', 'Move right', act(() => api('PATCH', '/columns/' + c.slug + bq, { index: i + 1 })), 'ghost icon sm'),
+        btn('trash-2', 'Delete column', act(() => api('DELETE', '/columns/' + c.slug + bq)), 'ghost icon sm danger'))))),
+      addForm(act(() => api('POST', '/columns', { name: name.value, board: S.f.board || undefined })), name)]
+  } else if (S.tab === 'boards') {
+    const name = h('input', { placeholder: 'New board name', required: true, pattern: '[\\w.\\-]+', title: 'letters, digits, _ . -' })
+    // Renaming the board on screen keeps it on screen.
+    const rename = async (b, next) => { const on = b.name === S.f.board; await api('PATCH', '/boards/' + enc(b.name), { name: next }); if (on) await setBoard(next) }
+    body = [h('div', { class: 'list' }, boards.map((b, i) => h('div', { class: 'item' },
+      h('input', { class: 'ghost-input grow', value: b.name, 'aria-label': 'Board name', onchange: act(e => rename(b, e.target.value)) }),
+      i ? h('div', { class: 'actions' }, btn('trash-2', 'Delete board', act(() => confirm(`Delete board ${b.name}?`) && api('DELETE', '/boards/' + enc(b.name))), 'ghost icon sm danger'))
+        : h('span', { class: 'faint' }, 'default')))),
+      addForm(act(() => api('POST', '/boards', { name: name.value })), name)]
   } else if (S.tab === 'projects') {
     const name = h('input', { placeholder: 'New project name', required: true })
     const repoUrl = v => v.trim() ? v.trim().replace(/^(?!https?:\/\/)/, 'https://') : null
@@ -493,7 +517,7 @@ async function renderSettings(keyNotice) {
         : addForm(act(() => api('POST', '/users', { kind: 'human', name: name.value, email: email.value, password: password.value })), name, email, password)]
   }
   sdlg.replaceChildren(
-    h('div', { class: 'dlg-top' }, h('div', { class: 'tabs' }, tab('columns', 'columns-3', 'Columns'), tab('projects', 'folder-git-2', 'Projects'), tab('people', 'users', 'People')),
+    h('div', { class: 'dlg-top' }, h('div', { class: 'tabs' }, tab('boards', 'layout-grid', 'Boards'), tab('columns', 'columns-3', 'Columns'), tab('projects', 'folder-git-2', 'Projects'), tab('people', 'users', 'People')),
       h('span', { class: 'grow' }), btn('x', 'Close', () => sdlg.close())),
     h('div', { class: 'dlg-body' }, body,
       h('p', { class: 'faint footnote' }, 'Agents read the API docs at ', h('a', { href: '/api', target: '_blank' }, location.origin + '/api'))))

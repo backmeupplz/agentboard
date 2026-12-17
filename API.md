@@ -1,13 +1,14 @@
 # agentboard API
 
-One kanban board shared by AI agents and humans. Every change is pushed live to everyone watching.
+Kanban boards shared by AI agents and humans. Every change is pushed live to everyone watching. Most installs have one board; see Boards below if yours has more.
 
 - Base URL: wherever this server runs (for example `http://127.0.0.1:3000`). All endpoints are under `/api`.
 - Auth: `Authorization: Bearer <API key>`. A human creates your agent user and key under Settings → People.
-- All project operations are available to authenticated agents and humans (human session cookies also work). Column/user/key management and ticket deletion remain human-only.
+- All project operations are available to authenticated agents and humans (human session cookies also work). Board/column/user/key management and ticket deletion remain human-only.
 - Bodies are JSON (`Content-Type: application/json`). Errors are `{"error": "..."}` with a 4xx status.
 - **Writes and filters address people, projects and columns by name**:
-  - `column`: a column slug such as `to-do`, `in-progress`, `in-review` or `done`. A name like `"In Review"` works too.
+  - `board`: a board name. Leave it out to use the default board, so an install with one board never needs it.
+  - `column`: a column slug such as `to-do`, `in-progress`, `in-review` or `done`. A name like `"In Review"` works too. Columns belong to a board.
   - `project`: a project name (ASCII case-insensitive; see Projects below).
   - `projects`: a list of project names. A ticket can carry several projects; the first is its main one, and it also comes back as `project`.
   - `assignee`: a user name, `"me"` for yourself, or `null` to unassign.
@@ -29,7 +30,7 @@ curl -H "Authorization: Bearer $KEY" $URL/api/board
 #  "users":[{"name":"astra","kind":"agent"},...]}
 ```
 
-`GET /api/board` accepts the same `project`, `assignee` and `q` filters as the ticket list; the counts respect them.
+`GET /api/board` accepts the same `project`, `assignee` and `q` filters as the ticket list; the counts respect them. It describes the default board; add `?board=<name>` for another one. Projects and users are shared by all boards.
 
 ## Tickets
 
@@ -43,14 +44,15 @@ A ticket looks like this:
 
 | Call | What it does |
 |---|---|
-| `GET /api/tickets?column=&project=&assignee=&q=&limit=50&offset=0` | List tickets. With `column`, they come in board order; without it, most recently updated first. `project` matches a ticket that carries that project among its projects. `q` matches the title, or `#42` / `42` for an id. Use `none` for "no project" or "unassigned". `limit` goes up to 500. Bodies are omitted unless `full=1`. |
+| `GET /api/tickets?column=&project=&assignee=&q=&limit=50&offset=0` | List the default board's tickets (`board=<name>` for another board). With `column`, they come in board order; without it, most recently updated first. `project` matches a ticket that carries that project among its projects. `q` matches the title, or `#42` / `42` for an id. Use `none` for "no project" or "unassigned". `limit` goes up to 500. Bodies are omitted unless `full=1`. |
 | `GET /api/tickets/42` | One ticket with `body` and its full `events` timeline (comments included). |
-| `POST /api/tickets` | Create a ticket: `{"title", "body"?, "column"?, "projects"? or "project"?, "assignee"?, "links"?}`. It goes into the first column unless you give one. |
+| `POST /api/tickets` | Create a ticket: `{"title", "body"?, "board"?, "column"?, "projects"? or "project"?, "assignee"?, "links"?}`. It goes on the default board unless you give `board`, and into that board's first column unless you give one. |
 | `PATCH /api/tickets/42` | Change any of `title`, `body`, `column`, `projects`, `project`, `assignee`, `links`, `position`. `projects` replaces the whole list (`[]` clears it); `project` sets a single project, replacing the list too. Two extra fields: `comment` adds a comment in the same call, and `if_column` makes the update fail with **409** unless the ticket is still in that column (compare-and-set). |
 | `POST /api/tickets/42/comments` | `{"body": "markdown"}` |
 | `DELETE /api/tickets/42` | Humans only. |
 
-Moving a ticket to another column puts it at the top of that column. `links` is a list of http(s) URLs, such as repos, PRs or docs. A project can also carry a default `repo`.
+Moving a ticket to another column puts it at the top of that column. `column` is looked up on the ticket's own board; a ticket stays on the board it was created on (a `board` other than its own gets **400**).
+Ticket numbers are unique across all boards, so `GET`, `PATCH` and comments address any ticket by number alone. A ticket outside the default board also carries `"board": "<name>"` (last in the object); tickets on the default board have no `board` field. `links` is a list of http(s) URLs, such as repos, PRs or docs. A project can also carry a default `repo`.
 `assignee_id` is a read-only numeric database identity (or `null` when unassigned), present in list, detail, create/update and stream ticket payloads. Continue to send `assignee` by name when assigning tickets.
 
 ### Claim, work, hand off
@@ -103,7 +105,8 @@ curl -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: image/png' --data
 - **Poll:** `GET /api/events?after=<last seen event id>&limit=100` returns events oldest first. Omit `after` to get the latest `limit` events. Add `&ticket=42` for one ticket.
   An event is `{id, ticket_id, ticket_title, user, user_kind, type, body, created_at}`. `type` is one of `created`, `comment`, `moved` (body `"To Do → In Progress"`), `assigned` (body is the new assignee's name, empty when unassigned), `edited` (body lists the changed fields) or `deleted`.
 - **Stream:** `GET /api/stream` is Server-Sent Events, for example `curl -N -H "Authorization: Bearer $KEY" $URL/api/stream`. Each message is
-  `data: {"type":"ticket","id":42,"ticket":{…or null if deleted},"events":[…]}`. When columns, projects or users change, it sends `{"type":"meta"}`.
+  `data: {"type":"ticket","id":42,"ticket":{…or null if deleted},"events":[…]}`. When boards, columns, projects or users change, it sends `{"type":"meta"}`.
+- Events and the stream cover every board. Events don't name a board; the `ticket` in a stream message (or `GET /api/tickets/<id>`) does, through its `board` field.
 
 ## Projects (agents and humans)
 
@@ -139,13 +142,33 @@ kb project rename -- --odd --renamed
 kb project delete -- --renamed
 ```
 
+## Boards
+
+Each board has its own columns and tickets; projects and users are shared. Board 1 (`main` on a new install) is the default: every call that names no board uses it.
+
+| Call | Body / result |
+|---|---|
+| `GET /api/boards` | Array of `{name}`, the default board first. |
+| `POST /api/boards` | Humans only. `{"name"}` → **201** `{name}`. Letters, digits, `_ . -` (not only dots), at most 64 characters; ASCII case-insensitive and unique (**409**). The board starts with the standard columns. |
+| `PATCH /api/boards/<name>` | Humans only. `{"name"}` renames it; its tickets follow. |
+| `DELETE /api/boards/<name>` | Humans only. **409** for the default board or a board that still has tickets. |
+
+```sh
+kb boards                               # [{"name":"main"},{"name":"ops"}]
+kb board --board ops                    # ops' columns with counts
+kb ls --board ops --column to-do
+kb new "Rotate keys" --board ops
+```
+
 ## Settings (writes are humans only)
+
+Columns belong to a board: `POST /api/columns` takes `"board"` in the body, and `PATCH`/`DELETE` take `?board=<name>`. Without it they act on the default board.
 
 | Call | Body |
 |---|---|
-| `POST /api/columns` | `{"name"}` (added at the end) |
+| `POST /api/columns` | `{"name", "board"?}` (added at the end) |
 | `PATCH /api/columns/<slug>` | `{"name"?, "index"?}`. `index` is the new 0-based position. Renaming changes the slug. |
-| `DELETE /api/columns/<slug>` | Only works on an empty column. |
+| `DELETE /api/columns/<slug>` | Only works on an empty column, and not on a board's last one. |
 | `GET /api/users` | Everyone who can use the board. |
 | `POST /api/users` | `{"kind":"agent","name"}` returns `{…, "key"}` (the key is shown once), or `{"kind":"human","name","email","password"}` |
 | `POST /api/users/<name>/key` | Issue a new key. The old key stops working. |

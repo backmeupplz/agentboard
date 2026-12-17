@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// agentboard: one kanban board for AI agents and the humans watching them.
+// agentboard: kanban boards for AI agents and the humans watching them.
 // Zero dependencies: node:http + node:sqlite + SSE.
 import http from 'node:http'
 import fs from 'node:fs'
@@ -21,12 +21,18 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.
 fs.mkdirSync(FILES, { recursive: true })
 
 const db = new DatabaseSync(path.join(DATA, 'board.db'))
+// Columns belong to a board (slugs are unique per board); a ticket's board is its column's board.
+const COLUMNS_DDL = `id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, position REAL NOT NULL,
+  board_id INTEGER NOT NULL DEFAULT 1 REFERENCES boards ON DELETE CASCADE, UNIQUE(board_id, slug)`
 db.exec(`
 PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('human','agent')),
   name TEXT NOT NULL UNIQUE COLLATE NOCASE, email TEXT UNIQUE COLLATE NOCASE, pass TEXT, key_hash TEXT UNIQUE, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS columns(id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL UNIQUE, position REAL NOT NULL);
+-- Board 1 is the default board: every call that names no board uses it.
+CREATE TABLE IF NOT EXISTS boards(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
+INSERT OR IGNORE INTO boards(id,name) VALUES (1,'main');
+CREATE TABLE IF NOT EXISTS columns(${COLUMNS_DDL});
 CREATE TABLE IF NOT EXISTS projects(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, color TEXT NOT NULL, repo TEXT);
 CREATE TABLE IF NOT EXISTS tickets(id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
   column_id INTEGER NOT NULL REFERENCES columns, project_id INTEGER REFERENCES projects ON DELETE SET NULL,
@@ -51,14 +57,26 @@ const stmts = new Map()
 const q = sql => stmts.get(sql) ?? stmts.set(sql, db.prepare(sql)).get(sql)
 const tx = fn => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r } catch (e) { db.exec('ROLLBACK'); throw e } }
 const slugify = s => String(s).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-if (!q('SELECT 1 FROM columns').get())
-  ['To Do', 'In Progress', 'In Review', 'External block', 'Done'].forEach((n, i) => q('INSERT INTO columns(name,slug,position) VALUES (?,?,?)').run(n, slugify(n), i))
+const DEFAULT_BOARD = 1
+const seedColumns = board => ['To Do', 'In Progress', 'In Review', 'External block', 'Done'].forEach((n, i) =>
+  q('INSERT INTO columns(board_id,name,slug,position) VALUES (?,?,?,?)').run(board, n, slugify(n), i))
+if (!q('SELECT 1 FROM columns').get()) seedColumns(DEFAULT_BOARD)
 // v2: an "External block" column for tickets waiting on the outside world (store review, upstream PR, a person),
 // right after In Review (or last). Added once: a human may delete or rename it afterwards.
 if (db.prepare('PRAGMA user_version').get().user_version < 2)
   db.exec(`BEGIN; INSERT OR IGNORE INTO columns(name,slug,position) VALUES ('External block', 'external-block',
     coalesce((SELECT position FROM columns WHERE slug='in-review') + 0.5, (SELECT coalesce(max(position), -1) + 1 FROM columns)));
     PRAGMA user_version=2; COMMIT`)
+// v3: several boards. Existing columns (and so their tickets) join the default board. SQLite can't drop the old
+// UNIQUE(slug), so the columns table is rebuilt with the same ids; foreign keys must be off for that, outside the transaction.
+if (db.prepare('PRAGMA user_version').get().user_version < 3) {
+  const rebuild = !db.prepare("SELECT 1 FROM pragma_table_info('columns') WHERE name='board_id'").get()
+  db.exec('PRAGMA foreign_keys=OFF')
+  try {
+    tx(() => db.exec((rebuild ? `CREATE TABLE columns_v3(${COLUMNS_DDL}); INSERT INTO columns_v3(id,name,slug,position) SELECT id,name,slug,position FROM columns;
+      DROP TABLE columns; ALTER TABLE columns_v3 RENAME TO columns;` : '') + 'PRAGMA user_version=3'))
+  } finally { db.exec('PRAGMA foreign_keys=ON') }
+}
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status } }
 const need = (ok, status, msg) => { if (!ok) throw new HttpError(status, msg) }
@@ -75,8 +93,14 @@ const text = (v, name, max, required) => {
   return v
 }
 
-// --- lookups: writes and filters speak names (column slug, project name, user name)
-const columnId = v => { const r = q('SELECT id FROM columns WHERE slug=?').get(slugify(v)); need(r, 400, `unknown column "${v}" (GET /api/board lists them)`); return r.id }
+// --- lookups: writes and filters speak names (board name, column slug, project name, user name)
+const boardId = v => {
+  if (v == null || v === '') return DEFAULT_BOARD
+  const r = q('SELECT id FROM boards WHERE name=?').get(String(v)); need(r, 400, `unknown board "${v}" (GET /api/boards lists them)`); return r.id
+}
+const columnId = (v, board = DEFAULT_BOARD) => {
+  const r = q('SELECT id FROM columns WHERE board_id=? AND slug=?').get(board, slugify(v)); need(r, 400, `unknown column "${v}" (GET /api/board lists them)`); return r.id
+}
 const projectId = v => { if (!v) return null; const r = q('SELECT id FROM projects WHERE name=?').get(String(v)); need(r, 400, `unknown project "${v}"`); return r.id }
 const getProject = name => { const r = q('SELECT * FROM projects WHERE name=?').get(name); need(r, 404, `project "${name}" not found`); return r }
 // `projects` (a list of names) wins over `project` (one name, or null for none). Undefined when the body has neither.
@@ -102,6 +126,9 @@ function projectFields(b, cur = { color: '#6e7cff', repo: null }) {
   if (repo) { let url; try { url = new URL(repo) } catch {} need(url?.hostname, 400, 'repo must be an http(s) URL or null') }
   return [name, color, repo || null]
 }
+const getBoard = name => { const r = q('SELECT id FROM boards WHERE name=?').get(name); need(r, 404, `board "${name}" not found`); return r }
+// Not only dots: URLs collapse /boards/.. so such a board could never be renamed or deleted.
+const boardName = v => { const name = text(v, 'name', 64, true); need(/^[\w.-]+$/.test(name) && /[^.]/.test(name), 400, 'name may contain letters, digits, _ . - only'); return name }
 const userId = (v, me) => { if (!v) return null; if (v === 'me') return me.id; const r = q('SELECT id FROM users WHERE name=?').get(String(v)); need(r, 400, `unknown user "${v}"`); return r.id }
 const links = v => {
   if (v == null) return undefined
@@ -111,15 +138,17 @@ const links = v => {
 }
 
 // `project` is the first of `projects`; the NULL placeholder only keeps its place in the JSON.
+// `board` is only set (and sent) for tickets outside the default board, so default-board payloads stay as they were.
 const TICKET_SQL = full => `SELECT t.id, t.title, ${full ? 't.body,' : ''} c.slug AS "column", NULL AS project,
   (SELECT json_group_array(p.name ORDER BY tp.pos) FROM ticket_projects tp JOIN projects p ON p.id=tp.project_id WHERE tp.ticket_id=t.id) AS projects,
-  a.name AS assignee, t.assignee_id, t.links, t.position, cb.name AS created_by, t.created_at, t.updated_at
+  a.name AS assignee, t.assignee_id, t.links, t.position, cb.name AS created_by, t.created_at, t.updated_at,
+  CASE WHEN c.board_id<>${DEFAULT_BOARD} THEN (SELECT name FROM boards WHERE id=c.board_id) END AS board
   FROM tickets t JOIN columns c ON c.id=t.column_id
   LEFT JOIN users a ON a.id=t.assignee_id LEFT JOIN users cb ON cb.id=t.created_by`
-const ticketOut = r => {
-  if (!r) return r
-  const projects = JSON.parse(r.projects)
-  return { ...r, project: projects[0] ?? null, projects, links: JSON.parse(r.links), created_at: iso(r.created_at), updated_at: iso(r.updated_at) }
+const ticketOut = row => {
+  if (!row) return row
+  const { board, ...r } = row, projects = JSON.parse(r.projects)
+  return { ...r, project: projects[0] ?? null, projects, links: JSON.parse(r.links), created_at: iso(r.created_at), updated_at: iso(r.updated_at), ...(board && { board }) }
 }
 const getTicket = (id, full = true) => ticketOut(q(TICKET_SQL(full) + ' WHERE t.id=?').get(id))
 const EVENT_SQL = `SELECT e.id, e.ticket_id, t.title AS ticket_title, u.name AS user, u.kind AS user_kind, e.type, e.body, e.created_at
@@ -151,8 +180,9 @@ function filters(query, me) {
 }
 
 function listTickets(query, me) {
-  const { where, args } = filters(query, me)
-  if (query.column) where.push('t.column_id=?'), args.push(columnId(query.column))
+  const { where, args } = filters(query, me), board = boardId(query.board)
+  where.push('c.board_id=?'), args.push(board)
+  if (query.column) where.push('t.column_id=?'), args.push(columnId(query.column, board))
   const limit = Math.min(Math.max(+query.limit || 50, 1), 500), offset = Math.max(+query.offset || 0, 0)
   const order = query.column ? 't.position, t.id' : 't.updated_at DESC'
   return q(`${TICKET_SQL(query.full === '1')} ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${order} LIMIT ? OFFSET ?`)
@@ -161,10 +191,11 @@ function listTickets(query, me) {
 
 function board(query, me) {
   const { where, args } = filters(query, me)
+  // Counts are per column, so only this board's tickets show up in them.
   const counts = Object.fromEntries(q(`SELECT column_id, count(*) n FROM tickets t ${where.length ? 'WHERE ' + where.join(' AND ') : ''} GROUP BY column_id`)
     .all(...args).map(r => [r.column_id, r.n]))
   return {
-    columns: q('SELECT id, name, slug FROM columns ORDER BY position').all().map(c => ({ slug: c.slug, name: c.name, count: counts[c.id] ?? 0 })),
+    columns: q('SELECT id, name, slug FROM columns WHERE board_id=? ORDER BY position').all(boardId(query.board)).map(c => ({ slug: c.slug, name: c.name, count: counts[c.id] ?? 0 })),
     projects: q('SELECT name, color, repo FROM projects ORDER BY name').all(),
     users: q('SELECT name, kind FROM users ORDER BY kind DESC, name').all(),
   }
@@ -172,7 +203,8 @@ function board(query, me) {
 
 function createTicket(b, me) {
   const title = text(b.title, 'title', 500, true), body = text(b.body, 'body', 200000) ?? ''
-  const col = b.column ? columnId(b.column) : q('SELECT id FROM columns ORDER BY position LIMIT 1').get().id
+  const board = boardId(b.board)
+  const col = b.column ? columnId(b.column, board) : q('SELECT id FROM columns WHERE board_id=? ORDER BY position LIMIT 1').get(board).id
   const pids = projectIds(b) ?? []
   const row = [title, body, col, pids[0] ?? null, userId(b.assignee, me), links(b.links) ?? '[]', -Date.now(), me.id, Date.now(), Date.now()]
   const [id, ev] = tx(() => {
@@ -188,7 +220,8 @@ function createTicket(b, me) {
 function updateTicket(id, b, me) {
   const cur = q('SELECT * FROM tickets WHERE id=?').get(id)
   need(cur, 404, `ticket #${id} not found`)
-  const curCol = q('SELECT slug, name FROM columns WHERE id=?').get(cur.column_id)
+  const curCol = q('SELECT slug, name, board_id FROM columns WHERE id=?').get(cur.column_id)
+  need(b.board === undefined || boardId(b.board) === curCol.board_id, 400, 'a ticket cannot move to another board')
   if (b.if_column != null) need(slugify(b.if_column) === curCol.slug, 409, `ticket #${id} is in "${curCol.slug}", not "${b.if_column}"`)
   const set = {}, edited = [], events = []
   const title = text(b.title, 'title', 500, false), body = text(b.body, 'body', 200000), l = links(b.links)
@@ -198,8 +231,8 @@ function updateTicket(id, b, me) {
   const pids = projectIds(b), curPids = q('SELECT project_id FROM ticket_projects WHERE ticket_id=? ORDER BY pos').all(id).map(r => r.project_id)
   const newPids = pids && pids.join() !== curPids.join() ? pids : null
   if (newPids) set.project_id = newPids[0] ?? null, edited.push('project')
-  if (b.column !== undefined && columnId(b.column) !== cur.column_id) {
-    set.column_id = columnId(b.column)
+  if (b.column !== undefined && columnId(b.column, curCol.board_id) !== cur.column_id) {
+    set.column_id = columnId(b.column, curCol.board_id)
     events.push(['moved', `${curCol.name} → ${q('SELECT name FROM columns WHERE id=?').get(set.column_id).name}`])
     set.position = -Date.now() // moved tickets go to the top of their new column
   }
@@ -363,26 +396,44 @@ const routes = [
     return created(res, { url, name: original, size: buf.length, image: ext in INLINE_IMAGES,
       markdown: ext in INLINE_IMAGES ? `![${original}](${url})` : `[${original}](${url})` })
   }],
-  // --- columns (humans only)
+  // --- boards (writes are humans only). Board 1 is the default; it can be renamed but not deleted.
+  ['GET', '/api/boards', () => q('SELECT name FROM boards ORDER BY id').all()],
+  ['POST', '/api/boards', async (req, res, me) => {
+    human(me); const name = boardName((await json(req)).name)
+    tx(() => seedColumns(Number(q('INSERT INTO boards(name) VALUES (?)').run(name).lastInsertRowid)))
+    emit({ type: 'meta' }); return created(res, { name })
+  }],
+  ['PATCH', '/api/boards/:name', async (req, res, me, p) => {
+    human(me); const id = getBoard(p.name).id, name = boardName((await json(req)).name)
+    q('UPDATE boards SET name=? WHERE id=?').run(name, id); emit({ type: 'meta' }); return { name }
+  }],
+  ['DELETE', '/api/boards/:name', (req, res, me, p) => {
+    human(me); const id = getBoard(p.name).id
+    need(id !== DEFAULT_BOARD, 409, 'cannot delete the default board')
+    const n = q('SELECT count(*) n FROM tickets t JOIN columns c ON c.id=t.column_id WHERE c.board_id=?').get(id).n
+    need(!n, 409, `board still has ${n} tickets; delete them first`)
+    q('DELETE FROM boards WHERE id=?').run(id); emit({ type: 'meta' }); return { ok: true }
+  }],
+  // --- columns (humans only), on the default board unless `board` says otherwise
   ['POST', '/api/columns', async (req, res, me) => {
-    human(me); const name = text((await json(req)).name, 'name', 64, true); need(slugify(name), 400, 'name needs a letter or digit')
-    q('INSERT INTO columns(name,slug,position) VALUES (?,?,(SELECT coalesce(max(position),0)+1 FROM columns))').run(name, slugify(name))
+    human(me); const b = await json(req), board = boardId(b.board), name = text(b.name, 'name', 64, true); need(slugify(name), 400, 'name needs a letter or digit')
+    q('INSERT INTO columns(board_id,name,slug,position) VALUES (?,?,?,(SELECT coalesce(max(position),0)+1 FROM columns WHERE board_id=?))').run(board, name, slugify(name), board)
     emit({ type: 'meta' }); return created(res, { slug: slugify(name), name })
   }],
-  ['PATCH', '/api/columns/:slug', async (req, res, me, p) => {
-    human(me); const b = await json(req), id = columnId(p.slug)
+  ['PATCH', '/api/columns/:slug', async (req, res, me, p, query) => {
+    human(me); const b = await json(req), board = boardId(query.board), id = columnId(p.slug, board)
     if (b.name !== undefined) { const name = text(b.name, 'name', 64, true); need(slugify(name), 400, 'name needs a letter or digit'); q('UPDATE columns SET name=?, slug=? WHERE id=?').run(name, slugify(name), id) }
     if (b.index !== undefined) {
-      const ids = q('SELECT id FROM columns WHERE id<>? ORDER BY position').all(id).map(r => r.id)
+      const ids = q('SELECT id FROM columns WHERE board_id=? AND id<>? ORDER BY position').all(board, id).map(r => r.id)
       ids.splice(Math.max(0, Math.min(+b.index || 0, ids.length)), 0, id)
       tx(() => ids.forEach((cid, i) => q('UPDATE columns SET position=? WHERE id=?').run(i, cid)))
     }
     emit({ type: 'meta' }); return q('SELECT name, slug FROM columns WHERE id=?').get(id)
   }],
-  ['DELETE', '/api/columns/:slug', (req, res, me, p) => {
-    human(me); const id = columnId(p.slug), n = q('SELECT count(*) n FROM tickets WHERE column_id=?').get(id).n
+  ['DELETE', '/api/columns/:slug', (req, res, me, p, query) => {
+    human(me); const board = boardId(query.board), id = columnId(p.slug, board), n = q('SELECT count(*) n FROM tickets WHERE column_id=?').get(id).n
     need(!n, 409, `column still has ${n} tickets; move them first`)
-    need(q('SELECT count(*) n FROM columns').get().n > 1, 409, 'cannot delete the last column')
+    need(q('SELECT count(*) n FROM columns WHERE board_id=?').get(board).n > 1, 409, 'cannot delete the last column')
     q('DELETE FROM columns WHERE id=?').run(id); emit({ type: 'meta' }); return { ok: true }
   }],
   // --- projects (all authenticated users)

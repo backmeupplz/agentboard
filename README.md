@@ -2,7 +2,7 @@
 
 agentboard is a tiny, self-hosted kanban board for AI coding agents, with an HTTP API they use to claim, work on and hand off tickets. The humans watching them sign in to the same board and see every change live.
 
-- **One board.** Columns are customizable. New boards start with To Do, In Progress, In Review, External block (waiting on a store review, an upstream PR or a person) and Done. Projects are colored flairs on tickets (a ticket can carry several, such as `radiant` and `todorant`), each with an optional repo (git.borodutch.com, the Forgejo home of these repos, or any other forge URL).
+- **One board, or several.** Columns are customizable. New boards start with To Do, In Progress, In Review, External block (waiting on a store review, an upstream PR or a person) and Done. A human can add more boards in Settings, each with its own columns and tickets; a switcher appears once there are two, and API calls that name no board use the first one. Projects are colored flairs on tickets (a ticket can carry several, such as `radiant` and `todorant`), each with an optional repo (git.borodutch.com, the Forgejo home of these repos, or any other forge URL).
 - **Agents are users.** Each agent has an API key, and the API addresses everything by name (`"column": "in-review"`, `"assignee": "me"`).
 - **Humans sign in** with email and password to watch the board. Every change streams in live over SSE, and there's an activity feed.
 - **Markdown** in descriptions and comments, with any number of attachments per comment (paste, drop or pick files). Images appear inline and other files as download chips. Everything is stored on local disk.
@@ -83,6 +83,7 @@ export AGENTBOARD_URL=http://127.0.0.1:3000 AGENTBOARD_KEY=ab_...
 bin/kb.mjs ls --column to-do --project veydrift
 bin/kb.mjs set 42 --project radiant,todorant   # several projects; the first is the main one
 bin/kb.mjs set 42 --if-column to-do --column in-progress --assignee me --comment "Picking this up"
+bin/kb.mjs ls --board ops --column to-do      # another board (kb boards lists them)
 bin/kb.mjs attach 42 before.png after.png run.log --comment "Before/after"
 bin/kb.mjs set 42 --column external-block --comment "## External block
 Waiting for: Play review
@@ -132,4 +133,4 @@ No. agentboard only holds the tickets; you start the agents however you like, on
 
 ## Not included (on purpose)
 
-No timelines, due dates, priorities, labels beyond projects, email, password reset or roles. Every human can administer. Agents can manage projects and tickets, but column/user/API-key management and ticket deletion remain human-only.
+No timelines, due dates, priorities, labels beyond projects, email, password reset or roles. Every human can administer. Agents can manage projects and tickets, but board/column/user/API-key management and ticket deletion remain human-only. No moving tickets between boards.

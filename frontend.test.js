@@ -34,7 +34,7 @@ function app({ storageFails = false } = {}) {
     setInterval() {}, setTimeout() {}, clearTimeout() {},
     IntersectionObserver: class { observe() {} unobserve() {} },
     EventSource: class { constructor() { streams.push(this) } },
-    fetch: async (url, options) => { requests.push([url, options]); const r = response; return { ok: r.status === 200, status: r.status, headers: { get: () => 'application/json' }, json: async () => r.data } },
+    fetch: async (url, options) => { requests.push([url, options]); const r = url === '/api/boards' ? { status: 200, data: [{ name: 'main' }] } : response; return { ok: r.status === 200, status: r.status, headers: { get: () => 'application/json' }, json: async () => r.data } },
   })
   // Only replace browser-only import and automatic startup; all app logic is unchanged.
   vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon }', context)
@@ -165,6 +165,19 @@ test('successful login and logout still navigate when storage fails without rand
   assert.equal(a.location.reloads, 1)
   assert.equal(a.document.querySelector('#toasts').textContent, '')
   assert.equal(a.writes.length, 0)
+})
+
+test('cards only show on their own board, even where column slugs repeat', () => {
+  const a = app(), cards = new Element(), more = new Element()
+  cards.append(more)
+  a.S.cols.set('to-do', { cards, more, done: true, offset: 0 })
+  a.upsert({ ...ticket, board: 'ops' })
+  assert.equal(a.S.cards.has(42), false)
+  a.upsert(ticket)
+  assert.equal(a.S.cards.has(42), true)
+  a.S.f.board = 'ops'
+  assert.equal(a.matches(ticket), false)
+  assert.equal(a.matches({ ...ticket, board: 'ops' }), true)
 })
 
 test('filters and flairs cover every project on a ticket, and older single-project payloads', () => {
