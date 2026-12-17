@@ -43,13 +43,19 @@ concurrency:
 
 jobs:
   nix:
-    # No Nix on the Mac runners, so this stays on Linux. Nix preinstalled in
-    # the image; it has no Node, so check out with plain git.
-    runs-on: ubuntu-latest
+    # No Nix on the macOS runners, so this stays on Linux: pushes to main and
+    # PRs by backmeupplz or radiant on linux-fast (ci-fleet: the home PC first),
+    # other PRs on Hetzner. Nix preinstalled in the image; it has no Node, so check
+    # out with plain git.
+    runs-on: ${{ (github.event_name != 'pull_request' || contains(fromJSON('["backmeupplz","radiant"]'), github.event.pull_request.user.login)) && 'linux-fast' || 'ubuntu-latest' }}
     container: nixos/nix:2.35.4
     steps:
       - run: |
           git init -q . && git fetch -q --depth=1 ${{ github.server_url }}/${{ github.repository }} ${{ github.ref }}
           git checkout -q FETCH_HEAD
-          # -j auto: fetch the npm tarballs in parallel (the image defaults to one build at a time)
-          nix --extra-experimental-features 'nix-command flakes' flake check -L -j auto
+          # -j auto: fetch the npm tarballs in parallel (the image defaults to one build at a time).
+          # filter-syscalls false: linux-fast can land on the MacBook's Linux VM, whose x86_64
+          # job containers run under Rosetta, which can't load Nix's seccomp filter ("unable to
+          # load seccomp BPF program"). It only stops builds from creating setuid files and
+          # setting ACLs/xattrs, which doesn't matter in a throwaway job container.
+          nix --extra-experimental-features 'nix-command flakes' flake check -L -j auto --option filter-syscalls false
