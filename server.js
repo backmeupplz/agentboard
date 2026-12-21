@@ -14,6 +14,7 @@ const DATA = path.resolve(process.env.DATA_DIR || path.join(ROOT, 'data'))
 const FILES = path.join(DATA, 'files')
 const SESSION_MS = 90 * 864e5
 const MAX_UPLOAD = 25 << 20
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version
 // Only these are ever shown inline; every other upload is served as a download.
 const INLINE_IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' }
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css',
@@ -330,7 +331,7 @@ const ticketParam = s => { const n = +String(s).replace(/^#/, ''); need(Number.i
 
 const routes = [
   ['GET', '/api', (req, res) => send(res, 200, fs.readFileSync(path.join(ROOT, 'API.md')), MIME['.md']), { public: true }],
-  ['GET', '/api/health', () => ({ ok: true }), { public: true }],
+  ['GET', '/api/health', () => ({ ok: true, version: VERSION }), { public: true }],
   ['POST', '/api/setup', async (req, res) => {
     const b = await json(req)
     need(setupToken, 409, 'already set up')

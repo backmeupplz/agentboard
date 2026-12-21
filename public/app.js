@@ -1,4 +1,5 @@
 import markdownit from '/vendor/markdown-it.mjs'
+import { SUPPORT, feedbackMail, browserName } from '/feedback.js'
 
 // html:false escapes raw HTML; markdown-it's validateLink blocks javascript:/data: URLs.
 const md = markdownit({ html: false, linkify: true, breaks: true })
@@ -43,9 +44,13 @@ const shortLink = u => {
 }
 const linkIcon = u => /\/pulls?\/\d+/.test(u) ? 'git-pull-request' : /^https?:\/\/(?:git\.borodutch\.com|github\.com)\/[^/]+\/[^/]+\/?$/.test(u) ? 'folder-git-2' : 'link'
 
-function toast(msg, bad = true) {
-  const el = h('div', { class: 'toast' + (bad ? ' bad' : ''), role: 'status' }, msg)
-  $('#toasts').append(el); setTimeout(() => el.remove(), 4000)
+// A toast with an action stays until it's used or closed (a newer one replaces it), so it can be reached by keyboard.
+function toast(msg, bad = true, action) {
+  const el = h('div', { class: 'toast' + (bad ? ' bad' : '') + (action ? ' action' : ''), role: 'status' }, msg,
+    action && h('button', { type: 'button', class: 'btn sm', onclick: () => { el.remove(); action.run() } }, action.label),
+    action && btn('x', 'Close', () => el.remove(), 'ghost icon sm'))
+  if (action) $('#toasts').querySelectorAll('.toast.action').forEach(t => t.remove())
+  $('#toasts').append(el); if (!action) setTimeout(() => el.remove(), 4000)
 }
 const attempt = fn => async (...a) => { try { return await fn(...a) } catch (e) { toast(e.message) } }
 
@@ -94,6 +99,7 @@ window.addEventListener('focus', attempt(refreshIdentity))
 document.addEventListener('visibilitychange', () => { if (!document.hidden) attempt(refreshIdentity)() })
 
 async function start() {
+  api('GET', '/health').then(h => { S.version = h.version }, () => {}) // for the feedback email, which sign-in offers too
   try { S.me = await api('GET', '/me') } catch (e) { return showAuth(e.data?.setup) }
   $('#app').hidden = false
   $('#btn-logout').title = `Sign out ${S.me.name}`
@@ -118,6 +124,25 @@ function showAuth(setup) {
     } catch (err) { $('#auth-error').textContent = err.message }
   }
 }
+
+// ---------- feedback: the mail app with an email to us, the app and system filled in (feedback.js).
+// A new tab, so a web mail handler (Gmail) never replaces the board. A page can't tell whether a mail app took the
+// link, so the toast offers the address and details to copy instead.
+function sendFeedback(e) {
+  e?.preventDefault()
+  const f = feedbackMail({ platform: 'Web', version: S.version, os: browserName(navigator.userAgent), language: navigator.language })
+  window.open(f.url, '_blank', 'noopener')
+  toast(`No email opened? Write to ${SUPPORT}.`, false, { label: 'Copy details', run: () =>
+    copyText(f.text).then(() => toast(`Copied. Paste it into an email to ${SUPPORT}.`, false), () => toast(`Couldn't copy. Write to ${SUPPORT}.`)) })
+}
+// navigator.clipboard needs HTTPS (and may be refused); otherwise copy the old way, as on a board served over plain HTTP.
+const execCopy = text => new Promise((ok, no) => {
+  const ta = h('textarea', { value: text, readonly: true, style: { position: 'fixed', opacity: '0' } })
+  document.body.append(ta); ta.select(); const done = document.execCommand('copy'); ta.remove(); done ? ok() : no()
+})
+const copyText = text => navigator.clipboard ? navigator.clipboard.writeText(text).catch(() => execCopy(text)) : execCopy(text)
+$('#btn-feedback').onclick = sendFeedback
+$('#auth-feedback').onclick = sendFeedback
 
 // ---------- board
 const matches = t => {
@@ -520,7 +545,9 @@ async function renderSettings(keyNotice) {
     h('div', { class: 'dlg-top' }, h('div', { class: 'tabs' }, tab('boards', 'layout-grid', 'Boards'), tab('columns', 'columns-3', 'Columns'), tab('projects', 'folder-git-2', 'Projects'), tab('people', 'users', 'People')),
       h('span', { class: 'grow' }), btn('x', 'Close', () => sdlg.close())),
     h('div', { class: 'dlg-body' }, body,
-      h('p', { class: 'faint footnote' }, 'Agents read the API docs at ', h('a', { href: '/api', target: '_blank' }, location.origin + '/api'))))
+      h('p', { class: 'faint footnote' }, 'Agents read the API docs at ', h('a', { href: '/api', target: '_blank' }, location.origin + '/api')),
+      h('p', { class: 'faint footnote' }, h('a', { href: 'mailto:' + SUPPORT, onclick: e => { sdlg.close(); sendFeedback(e) } }, 'Send feedback…'),
+        S.version && ` · agentboard ${S.version}`)))
 }
 function copy(text) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text).then(() => toast('Copied', false), () => toast('Copy failed; select the key instead'))

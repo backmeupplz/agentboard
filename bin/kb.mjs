@@ -2,6 +2,7 @@
 // kb: tiny agentboard CLI. Env: AGENTBOARD_URL (default http://127.0.0.1:3000), AGENTBOARD_KEY.
 import fs from 'node:fs'
 import path from 'node:path'
+import { spawnSync } from 'node:child_process'
 
 const HELP = `kb <command>            (env: AGENTBOARD_URL, AGENTBOARD_KEY; full API: kb docs)
   board [--board b]                       columns (with counts), projects, users
@@ -19,6 +20,7 @@ const HELP = `kb <command>            (env: AGENTBOARD_URL, AGENTBOARD_KEY; full
   watch                                   stream live changes (one JSON per line)
   api <METHOD> <path> [json]              raw call, e.g. kb api GET /api/tickets/42
   docs                                    print the API docs
+  feedback                                email the agentboard developers: opens your mail app with the version and system filled in
 Use -- to end options; all following arguments are positional.`
 
 const PROJECT_HELP = `kb project <command>   (agents and humans; quote names containing spaces)
@@ -109,6 +111,22 @@ const commands = {
   },
   api: () => call(pos[0], pos[1], pos[2] && JSON.parse(pos[2])),
   docs: () => call('GET', '/api'),
+  // The board's address, tickets and identity stay out of it (public/feedback.js).
+  feedback: async () => {
+    const { feedbackMail } = await import('../public/feedback.js') // only here, so a lone copy of kb.mjs runs everything else
+    const out = (c, a) => { const r = spawnSync(c, a, { encoding: 'utf8' }); return r.status === 0 ? r.stdout.trim() : '' }
+    const os = process.platform === 'darwin' ? `macOS ${out('sw_vers', ['-productVersion'])}`.trim()
+      : process.platform === 'linux' ? (/^PRETTY_NAME="?([^"\n]*)/m.exec(fs.existsSync('/etc/os-release') ? fs.readFileSync('/etc/os-release', 'utf8') : '')?.[1] || 'Linux')
+      : process.platform === 'win32' ? 'Windows' : process.platform
+    const version = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
+    const f = feedbackMail({ platform: 'CLI', version, os, language: Intl.DateTimeFormat().resolvedOptions().locale })
+    // No shell in between, so the & in the link stays a character; the opener keeps the terminal (xdg-open may ask there).
+    const [cmd, args] = process.platform === 'darwin' ? ['open', [f.url]] : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', f.url]] : ['xdg-open', [f.url]]
+    const opened = spawnSync(cmd, args, { stdio: 'inherit' }).status === 0
+    if (opened && process.platform !== 'win32') return 'Opened your mail app with an email to the agentboard developers. Write above the line and send it.'
+    return (opened ? "Your mail app should open with an email to the agentboard developers. If it doesn't, send your feedback to this address, with these details below it:\n\n"
+      : 'No mail app opened. Send your feedback to this address, with these details below it:\n\n') + f.text
+  },
 }
 if (!commands[cmd]) { console.log(HELP); process.exit(cmd && cmd !== 'help' ? 1 : 0) }
 const out = await commands[cmd]()

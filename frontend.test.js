@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
 import markdownit from 'markdown-it'
+import * as feedback from './public/feedback.js'
 
 // Small DOM double: exercise the actual app functions without a browser dependency.
 class Element {
@@ -29,15 +30,15 @@ function app({ storageFails = false } = {}) {
   document.createElement = document.createElementNS = () => new Element()
   const location = { pathname: '/', search: '?project=Demo&assignee=other', hash: '', reloads: 0, reload() { this.reloads++ }, replace(url) { this.replaced = url } }
   let response = { status: 200, data: { id: 7, name: 'viewer' } }
-  const context = vm.createContext({ document, window, location, markdownit, URLSearchParams, Blob,
+  const context = vm.createContext({ document, window, location, markdownit, ...feedback, URLSearchParams, Blob,
     crypto: {}, localStorage: { getItem: () => null, setItem: (k, v) => { if (storageFails) throw new Error('Storage unavailable'); writes.push([k, v]) } },
     setInterval() {}, setTimeout() {}, clearTimeout() {},
     IntersectionObserver: class { observe() {} unobserve() {} },
     EventSource: class { constructor() { streams.push(this) } },
     fetch: async (url, options) => { requests.push([url, options]); const r = url === '/api/boards' ? { status: 200, data: [{ name: 'main' }] } : response; return { ok: r.status === 200, status: r.status, headers: { get: () => 'application/json' }, json: async () => r.data } },
   })
-  // Only replace browser-only import and automatic startup; all app logic is unchanged.
-  vm.runInContext(source.replace(/^import markdownit[^\n]*\n/, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon }', context)
+  // Only replace browser-only imports and automatic startup; all app logic is unchanged.
+  vm.runInContext(source.replace(/^import [^\n]*\n/gm, '').replace(/\nstart\(\)\s*$/, '\n') + '\nglobalThis.app = { S, card, upsert, matches, refreshIdentity, connect, showAuth, shortLink, linkIcon }', context)
   const api = context.app
   api.S.me = { id: 7, name: 'viewer' }; api.S.board = { projects: [], users: [] }
   api.S.f = { q: '', project: '', assignee: '' }
@@ -193,4 +194,23 @@ test('filters and flairs cover every project on a ticket, and older single-proje
   a.S.f = { q: '', project: 'none', assignee: '' }
   assert.equal(a.matches({ ...ticket, projects: [] }), true)
   assert.match(a.card(both).textContent, /RadiantTodorant/)
+})
+
+test('feedback email: subject, then two empty lines, --, and only the app, system and language', () => {
+  const f = feedback.feedbackMail({ platform: 'Web', version: '0.1.15', os: 'Chrome 131 on macOS', language: 'en-US' })
+  assert.equal(f.subject, 'Agentboard feedback (Web 0.1.15)')
+  assert.equal(f.body, '\n\n--\nApp: Agentboard Web 0.1.15\nSystem: Chrome 131 on macOS\nLanguage: en-US\n')
+  assert.equal(f.url, 'mailto:support@borodutch.com?subject=Agentboard%20feedback%20%28Web%200.1.15%29'
+    + '&body=%0D%0A%0D%0A--%0D%0AApp%3A%20Agentboard%20Web%200.1.15%0D%0ASystem%3A%20Chrome%20131%20on%20macOS%0D%0ALanguage%3A%20en-US%0D%0A')
+  assert.equal(f.text, 'To: support@borodutch.com\nSubject: Agentboard feedback (Web 0.1.15)\n\nApp: Agentboard Web 0.1.15\nSystem: Chrome 131 on macOS\nLanguage: en-US\n')
+  const cli = feedback.feedbackMail({ platform: 'CLI', version: '0.1.15', build: '7', os: 'macOS 26.1', device: 'arm64', language: 'de-DE' })
+  assert.equal(cli.body, '\n\n--\nApp: Agentboard CLI 0.1.15 (7)\nSystem: macOS 26.1\nDevice: arm64\nLanguage: de-DE\n')
+  // No version yet (the health check hasn't answered): the subject still reads cleanly.
+  assert.equal(feedback.feedbackMail({ platform: 'Web' }).subject, 'Agentboard feedback (Web)')
+  for (const [ua, name] of [
+    ['Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'Chrome 131 on macOS'],
+    ['Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1', 'Safari 18 on iOS'],
+    ['Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0', 'Firefox 133 on Linux'],
+    ['Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0', 'Edge 131 on Windows'],
+  ]) assert.equal(feedback.browserName(ua), name)
 })

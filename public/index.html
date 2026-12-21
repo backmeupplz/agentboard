@@ -19,6 +19,7 @@
   <input name="password" type="password" placeholder="Password" autocomplete="current-password" minlength="8" required>
   <button class="btn primary">Sign in</button>
   <p class="error" id="auth-error" role="alert"></p>
+  <p class="feedback-link"><a id="auth-feedback" href="mailto:support@borodutch.com">Send feedback</a></p>
 </form>
 
 <div id="app" hidden>
@@ -31,6 +32,7 @@
     <span class="grow"></span>
     <span id="live" title="Connecting…"></span>
     <button id="btn-new" class="btn primary"><svg class="i"><use href="/icons.svg#plus"/></svg><span>New</span></button>
+    <button id="btn-feedback" class="btn ghost" title="Send feedback" aria-label="Send feedback"><svg class="i"><use href="/icons.svg#message-square"/></svg><span>Feedback</span></button>
     <button id="btn-theme" class="btn ghost icon" title="Theme" aria-label="Theme"><svg class="i"><use href="/icons.svg#sun-moon"/></svg></button>
     <button id="btn-activity" class="btn ghost icon" title="Activity" aria-label="Activity"><svg class="i"><use href="/icons.svg#activity"/></svg></button>
     <button id="btn-settings" class="btn ghost icon" title="Settings" aria-label="Settings"><svg class="i"><use href="/icons.svg#settings"/></svg></button>

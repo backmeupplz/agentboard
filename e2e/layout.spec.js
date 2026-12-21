@@ -15,6 +15,15 @@ const ticket42 = { id: 42, title, column: 'in-progress', project, projects: [pro
 // Another board, with its own columns; only used when a test passes boards.
 const opsColumns = [{ name: 'Triage', slug: 'triage', count: 1 }, { name: 'Doing', slug: 'doing', count: 0 }]
 
+// The app's own files, and the public health check that tells it its version.
+async function serve(route, path) {
+  if (path === '/api/health') return route.fulfill({ json: { ok: true, version: '9.9.9' } })
+  if (path === '/vendor/markdown-it.mjs') return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', import.meta.url), 'utf8') })
+  const file = path === '/' ? 'index.html' : path.slice(1)
+  if (['index.html', 'app.js', 'feedback.js', 'theme.js', 'style.css', 'icons.svg'].includes(file)) return route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/html', body: await publicFile(file) })
+  return route.fulfill({ status: 404, body: '' })
+}
+
 async function board(page, list = [ticket42], boards = [{ name: 'main' }]) {
   const tickets = new Map(list.map(t => [t.id, { ...t, updated_at: new Date().toISOString() }]))
   await page.route('http://board.test/**', async route => {
@@ -31,10 +40,7 @@ async function board(page, list = [ticket42], boards = [{ name: 'main' }]) {
     }
     // The fixture stream ends at once; a long retry stops EventSource from reconnecting and re-rendering the board mid-test.
     if (path === '/api/stream') return route.fulfill({ contentType: 'text/event-stream', body: 'retry: 3600000\n: fixture\n\n' })
-    if (path === '/vendor/markdown-it.mjs') return route.fulfill({ contentType: 'text/javascript', body: await readFile(new URL('../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', import.meta.url), 'utf8') })
-    const file = path === '/' ? 'index.html' : path.slice(1)
-    if (['index.html', 'app.js', 'theme.js', 'style.css', 'icons.svg'].includes(file)) return route.fulfill({ contentType: file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.svg') ? 'image/svg+xml' : 'text/html', body: await publicFile(file) })
-    return route.fulfill({ status: 404, body: '' })
+    return serve(route, path)
   })
   await page.goto('http://board.test/')
   await expect(page.locator('.col')).toHaveCount(4)
@@ -198,4 +204,57 @@ test('the ticket dialog fits six projects on a phone', async ({ page }) => {
   const picker = page.locator('#ticket .projects')
   await expect(picker.locator('.flair')).toHaveCount(6)
   expect(await picker.evaluate(p => p.scrollWidth <= p.clientWidth)).toBe(true)
+})
+
+// Feedback (#1704): never a real mailto here (it would open a mail window on the Mac running the tests), so window.open
+// is stubbed and the link it got is checked.
+const stubOpen = page => page.addInitScript(() => { window.opened = []; window.open = (...a) => { window.opened.push(a); return null } })
+const expectFeedbackLink = ([url, target]) => {
+  expect(target).toBe('_blank')
+  expect(url.split('?')[0]).toBe('mailto:support@borodutch.com')
+  const q = new URLSearchParams(url.split('?')[1])
+  expect(q.get('subject')).toBe('Agentboard feedback (Web 9.9.9)')
+  expect(q.get('body')).toMatch(/^\r\n\r\n--\r\nApp: Agentboard Web 9\.9\.9\r\nSystem: Chrome \d+ on \w+\r\nLanguage: [\w-]+\r\n$/)
+  expect(url).not.toContain('board.test'); expect(url).not.toContain(user)
+}
+
+for (const width of [390, 1280]) {
+  test('Feedback in the header opens the email, Copy details copies it, and Settings has it too at ' + width + 'px', async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 800 })
+    await stubOpen(page)
+    await board(page)
+    const button = page.getByRole('button', { name: 'Send feedback' })
+    await expect(button).toBeVisible()
+    await expect(button.getByText('Feedback')).toBeVisible({ visible: width > 720 }) // phones: the icon alone, like New
+    await button.click()
+    expectFeedbackLink((await page.evaluate(() => window.opened))[0])
+    await expect(page.locator('.toast')).toContainText('No email opened? Write to support@borodutch.com.')
+    await page.screenshot({ path: info.outputPath('feedback.png') })
+    // http://board.test isn't a secure context, so there's no navigator.clipboard: this is a plain-HTTP board's copy.
+    await page.evaluate(() => document.addEventListener('copy', () => { window.copied = document.activeElement.value }))
+    await page.getByRole('button', { name: 'Copy details' }).click()
+    expect(await page.evaluate(() => window.copied)).toMatch(/^To: support@borodutch\.com\nSubject: Agentboard feedback \(Web 9\.9\.9\)\n\nApp: Agentboard Web 9\.9\.9\n/)
+    await expect(page.locator('.toast').last()).toContainText('Copied. Paste it into an email to support@borodutch.com.')
+    await page.locator('#btn-settings').click()
+    await expect(page.locator('#settings')).toContainText('agentboard 9.9.9')
+    await page.locator('#settings').getByRole('link', { name: 'Send feedback…' }).click()
+    await expect(page.locator('#settings')).toBeHidden() // so the toast's Copy isn't behind the modal
+    expect(await page.evaluate(() => window.opened.length)).toBe(2)
+    await expect(page.getByRole('button', { name: 'Copy details' })).toHaveCount(1) // the newer toast replaced the older one
+    await page.locator('.toast.action').getByRole('button', { name: 'Close' }).click()
+    await expect(page.locator('.toast.action')).toHaveCount(0)
+  })
+}
+
+test('the sign-in screen has Send feedback under the form', async ({ page }, info) => {
+  await stubOpen(page)
+  await page.route('http://board.test/**', route => {
+    const path = new URL(route.request().url()).pathname
+    return path === '/api/me' ? route.fulfill({ status: 401, json: { error: 'sign in first' } }) : serve(route, path)
+  })
+  await page.goto('http://board.test/')
+  await page.getByRole('link', { name: 'Send feedback' }).click()
+  expectFeedbackLink((await page.evaluate(() => window.opened))[0])
+  await expect(page).toHaveURL('http://board.test/') // the link itself never navigates
+  await page.screenshot({ path: info.outputPath('sign-in.png') })
 })
