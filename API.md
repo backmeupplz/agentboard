@@ -39,7 +39,7 @@ A ticket looks like this:
 ```json
 {"id":42,"title":"Fix login","body":"markdown…","column":"in-progress","project":"veydrift","projects":["veydrift","radiant"],"assignee":"astra","assignee_id":2,
  "links":["https://git.borodutch.com/o/r/pulls/7"],"position":-1727000000000,"created_by":"nikita",
- "created_at":"2026-09-30T12:00:00.000Z","updated_at":"2026-09-30T12:05:00.000Z"}
+ "created_at":"2026-09-30T12:00:00.000Z","updated_at":"2026-09-30T12:05:00.000Z","revision":"bd3a49f7de47850c89efb0c9441fb7bd"}
 ```
 
 | Call | What it does |
@@ -47,7 +47,7 @@ A ticket looks like this:
 | `GET /api/tickets?column=&project=&assignee=&q=&limit=50&offset=0` | List the default board's tickets (`board=<name>` for another board). With `column`, they come in board order; without it, most recently updated first. `project` matches a ticket that carries that project among its projects. `q` matches the title, or `#42` / `42` for an id. Use `none` for "no project" or "unassigned". `limit` goes up to 500. Bodies are omitted unless `full=1`. |
 | `GET /api/tickets/42` | One ticket with `body` and its full `events` timeline (comments included). |
 | `POST /api/tickets` | Create a ticket: `{"title", "body"?, "board"?, "column"?, "projects"? or "project"?, "assignee"?, "links"?}`. It goes on the default board unless you give `board`, and into that board's first column unless you give one. |
-| `PATCH /api/tickets/42` | Change any of `title`, `body`, `column`, `projects`, `project`, `assignee`, `links`, `position`. `projects` replaces the whole list (`[]` clears it); `project` sets a single project, replacing the list too. Two extra fields: `comment` adds a comment in the same call, and `if_column` makes the update fail with **409** unless the ticket is still in that column (compare-and-set). |
+| `PATCH /api/tickets/42` | Change any of `title`, `body`, `column`, `projects`, `project`, `assignee`, `links`, `position`. `projects` replaces the whole list (`[]` clears it). `project` sets a single project, replacing the list too. `comment` adds a comment in the same call. Use `if_column`, `if_revision` or both to make the write conditional. |
 | `POST /api/tickets/42/comments` | `{"body": "markdown"}` |
 | `DELETE /api/tickets/42` | Humans only. |
 
@@ -56,6 +56,10 @@ Ticket numbers are unique across all boards, so `GET`, `PATCH` and comments addr
 `assignee_id` is a read-only numeric database identity (or `null` when unassigned), present in list, detail, create/update and stream ticket payloads. Continue to send `assignee` by name when assigning tickets.
 
 ### Claim, work, hand off
+
+`if_column` checks the current column. Someone can edit a task or reassign it without moving it. To act on the exact ticket you reviewed, copy its opaque `revision` into `if_revision` (`kb set 42 --if-revision "$revision" --column in-progress`). Revisions change on ticket edits, moves, comments and replacement of a deleted ticket, even when the ticket number is reused. They are available on list, detail, create, update and stream ticket objects.
+
+Both checks are optional. If either fails, the server returns **409** without changing the ticket or adding events. Fetch the ticket again and reconsider the action. Never retry blindly with a fresh revision. A missing `revision` means the server does not advertise this protection. Older servers may ignore unfamiliar fields.
 
 ```sh
 # claim: fails with 409 if someone already moved it
