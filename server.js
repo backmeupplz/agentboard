@@ -26,7 +26,7 @@ const db = new DatabaseSync(path.join(DATA, 'board.db'))
 const COLUMNS_DDL = `id INTEGER PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, position REAL NOT NULL,
   board_id INTEGER NOT NULL DEFAULT 1 REFERENCES boards ON DELETE CASCADE, UNIQUE(board_id, slug)`
 db.exec(`
-PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
+PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('human','agent')),
   name TEXT NOT NULL UNIQUE COLLATE NOCASE, email TEXT UNIQUE COLLATE NOCASE, pass TEXT, key_hash TEXT UNIQUE, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, created_at INTEGER NOT NULL);
@@ -56,7 +56,7 @@ if (db.prepare('PRAGMA user_version').get().user_version < 1)
   db.exec('BEGIN; INSERT OR IGNORE INTO ticket_projects SELECT id, project_id, 0 FROM tickets WHERE project_id IS NOT NULL; PRAGMA user_version=1; COMMIT')
 const stmts = new Map()
 const q = sql => stmts.get(sql) ?? stmts.set(sql, db.prepare(sql)).get(sql)
-const tx = fn => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r } catch (e) { db.exec('ROLLBACK'); throw e } }
+const tx = fn => { db.exec('BEGIN IMMEDIATE'); try { const r = fn(); db.exec('COMMIT'); return r } catch (e) { db.exec('ROLLBACK'); throw e } }
 const slugify = s => String(s).toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
 const DEFAULT_BOARD = 1
 const seedColumns = board => ['To Do', 'In Progress', 'In Review', 'External block', 'Done'].forEach((n, i) =>
@@ -78,6 +78,38 @@ if (db.prepare('PRAGMA user_version').get().user_version < 3) {
       DROP TABLE columns; ALTER TABLE columns_v3 RENAME TO columns;` : '') + 'PRAGMA user_version=3'))
   } finally { db.exec('PRAGMA foreign_keys=ON') }
 }
+
+// v4: a ticket number can be reused, and several edits can share a millisecond.
+// Keep revisions separate so migrating an existing board leaves its ticket rows intact.
+tx(() => {
+  if (db.prepare('PRAGMA user_version').get().user_version >= 4) return
+  db.exec(`
+    CREATE TABLE ticket_revisions(ticket_id INTEGER PRIMARY KEY REFERENCES tickets ON DELETE CASCADE,
+      revision TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))));
+    INSERT INTO ticket_revisions(ticket_id) SELECT id FROM tickets;
+    CREATE TRIGGER ticket_created AFTER INSERT ON tickets BEGIN
+      INSERT INTO ticket_revisions(ticket_id) VALUES (new.id);
+    END;
+    CREATE TRIGGER ticket_changed AFTER UPDATE ON tickets BEGIN
+      UPDATE ticket_revisions SET revision=lower(hex(randomblob(16))) WHERE ticket_id=new.id;
+    END;
+    -- Joins can change the ticket without updating the tickets row.
+    CREATE TRIGGER ticket_project_removed AFTER DELETE ON ticket_projects BEGIN
+      UPDATE ticket_revisions SET revision=lower(hex(randomblob(16))) WHERE ticket_id=old.ticket_id;
+    END;
+    CREATE TRIGGER project_changed AFTER UPDATE OF name,repo ON projects WHEN old.name<>new.name COLLATE BINARY OR old.repo IS NOT new.repo BEGIN
+      UPDATE ticket_revisions SET revision=lower(hex(randomblob(16))) WHERE ticket_id IN (SELECT ticket_id FROM ticket_projects WHERE project_id=new.id);
+    END;
+    CREATE TRIGGER column_renamed AFTER UPDATE OF slug ON columns WHEN old.slug<>new.slug BEGIN
+      UPDATE ticket_revisions SET revision=lower(hex(randomblob(16))) WHERE ticket_id IN (SELECT id FROM tickets WHERE column_id=new.id);
+    END;
+    -- Only non-default tickets carry a board name.
+    CREATE TRIGGER board_renamed AFTER UPDATE OF name ON boards WHEN new.id<>${DEFAULT_BOARD} AND old.name<>new.name COLLATE BINARY BEGIN
+      UPDATE ticket_revisions SET revision=lower(hex(randomblob(16))) WHERE ticket_id IN
+        (SELECT t.id FROM tickets t JOIN columns c ON c.id=t.column_id WHERE c.board_id=new.id);
+    END;
+    PRAGMA user_version=4;`)
+})
 
 class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status } }
 const need = (ok, status, msg) => { if (!ok) throw new HttpError(status, msg) }
@@ -142,9 +174,9 @@ const links = v => {
 // `board` is only set (and sent) for tickets outside the default board, so default-board payloads stay as they were.
 const TICKET_SQL = full => `SELECT t.id, t.title, ${full ? 't.body,' : ''} c.slug AS "column", NULL AS project,
   (SELECT json_group_array(p.name ORDER BY tp.pos) FROM ticket_projects tp JOIN projects p ON p.id=tp.project_id WHERE tp.ticket_id=t.id) AS projects,
-  a.name AS assignee, t.assignee_id, t.links, t.position, cb.name AS created_by, t.created_at, t.updated_at,
+  a.name AS assignee, t.assignee_id, t.links, t.position, cb.name AS created_by, t.created_at, t.updated_at, r.revision,
   CASE WHEN c.board_id<>${DEFAULT_BOARD} THEN (SELECT name FROM boards WHERE id=c.board_id) END AS board
-  FROM tickets t JOIN columns c ON c.id=t.column_id
+  FROM tickets t JOIN columns c ON c.id=t.column_id JOIN ticket_revisions r ON r.ticket_id=t.id
   LEFT JOIN users a ON a.id=t.assignee_id LEFT JOIN users cb ON cb.id=t.created_by`
 const ticketOut = row => {
   if (!row) return row
@@ -164,7 +196,8 @@ const streams = new Map() // res -> { userId, cred }
 const emit = msg => { const s = `data: ${JSON.stringify(msg)}\n\n`; for (const res of streams.keys()) res.write(s) }
 // Cut live streams whose credential was revoked (key rotated, user deleted, logged out).
 const dropStreams = match => { for (const [res, who] of streams) if (match(who)) { streams.delete(res); res.end() } }
-const emitTicket = (id, eventIds) => emit({ type: 'ticket', id, ticket: getTicket(id, false) ?? null, events: loadEvents(eventIds) })
+const ticketEvent = (id, eventIds) => ({ type: 'ticket', id, ticket: getTicket(id, false) ?? null, events: loadEvents(eventIds) })
+const emitTicket = (id, eventIds) => emit(ticketEvent(id, eventIds))
 setInterval(() => { for (const res of streams.keys()) res.write(': ping\n\n') }, 25e3).unref()
 
 function filters(query, me) {
@@ -219,8 +252,22 @@ function createTicket(b, me) {
 }
 
 function updateTicket(id, b, me) {
+  // Check both preconditions under the write lock. Broadcast only after commit.
+  const [ticket, update] = tx(() => {
+    const ids = patchTicket(id, b, me)
+    return [getTicket(id), ids && ticketEvent(id, ids)]
+  })
+  if (update) emit(update)
+  return ticket
+}
+
+function patchTicket(id, b, me) {
   const cur = q('SELECT * FROM tickets WHERE id=?').get(id)
   need(cur, 404, `ticket #${id} not found`)
+  if (b.if_revision !== undefined) {
+    need(typeof b.if_revision === 'string' && b.if_revision.length, 400, 'if_revision must be a non-empty string')
+    need(q('SELECT revision FROM ticket_revisions WHERE ticket_id=?').get(id).revision === b.if_revision, 409, `ticket #${id} changed`)
+  }
   const curCol = q('SELECT slug, name, board_id FROM columns WHERE id=?').get(cur.column_id)
   need(b.board === undefined || boardId(b.board) === curCol.board_id, 400, 'a ticket cannot move to another board')
   if (b.if_column != null) need(slugify(b.if_column) === curCol.slug, 409, `ticket #${id} is in "${curCol.slug}", not "${b.if_column}"`)
@@ -245,15 +292,11 @@ function updateTicket(id, b, me) {
   if (edited.length) events.push(['edited', edited.join(', ')])
   const comment = text(b.comment, 'comment', 200000)
   if (comment) events.push(['comment', comment])
-  if (!Object.keys(set).length && !events.length) return getTicket(id)
+  if (!Object.keys(set).length && !events.length) return
   if (events.length) set.updated_at = Date.now()
-  const ids = tx(() => {
-    if (Object.keys(set).length) q(`UPDATE tickets SET ${Object.keys(set).map(k => k + '=?').join(',')} WHERE id=?`).run(...Object.values(set), id)
-    if (newPids) setProjects(id, newPids)
-    return events.map(([type, body]) => addEvent(id, me, type, body))
-  })
-  emitTicket(id, ids)
-  return getTicket(id)
+  if (Object.keys(set).length) q(`UPDATE tickets SET ${Object.keys(set).map(k => k + '=?').join(',')} WHERE id=?`).run(...Object.values(set), id)
+  if (newPids) setProjects(id, newPids)
+  return events.map(([type, body]) => addEvent(id, me, type, body))
 }
 
 // --- users, auth

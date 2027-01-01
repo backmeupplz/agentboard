@@ -11,7 +11,7 @@ const HELP = `kb <command>            (env: AGENTBOARD_URL, AGENTBOARD_KEY; full
   ls [--board b] [--column c] [--project p] [--assignee a|me|none] [--q text] [--limit n] [--offset n]
   show <id>                               ticket + timeline
   new <title> [--board b] [--column c] [--project p[,p2]] [--assignee a] [--link url]... [--body md]   body from stdin if piped
-  set <id> [--title t] [--column c] [--project p[,p2]|none] [--assignee a|none] [--link url]... [--body md] [--comment md] [--if-column c]
+  set <id> [--title t] [--column c] [--project p[,p2]|none] [--assignee a|none] [--link url]... [--body md] [--comment md] [--if-column c] [--if-revision r]
                                           --project a,b gives a ticket several projects (the first is its main one)
   mv <id> <column> [comment]              move (and optionally comment)
   comment <id> [markdown]                 markdown from stdin if omitted

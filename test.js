@@ -66,12 +66,16 @@ test('agent workflow', async () => {
   assert.deepEqual([r.data.column, r.data.project, r.data.created_by], ['to-do', 'Veydrift', 'astra'])
   assert.equal(r.data.assignee_id, null)
   const created = await nextMessage()
+  assert.match(r.data.revision, /^[a-f0-9]{32}$/)
+  assert.equal(created.ticket.revision, r.data.revision)
   assert.equal(created.events[0].type, 'created'); assert.equal(created.ticket.assignee_id, null)
 
   r = await req('PATCH', `/api/tickets/${id}`, { auth: key, body: { if_column: 'To Do', column: 'in-progress', assignee: 'me', comment: 'mine' } })
   assert.deepEqual([r.data.column, r.data.assignee], ['in-progress', 'astra'])
   assert.equal(r.data.assignee_id, agent.id)
   const m = await nextMessage()
+  assert.equal(m.ticket.revision, r.data.revision)
+  assert.notEqual(m.ticket.revision, created.ticket.revision)
   assert.deepEqual(m.events.map(e => e.type), ['moved', 'assigned', 'comment'])
   assert.equal(m.ticket.column, 'in-progress')
   assert.equal(m.ticket.assignee_id, agent.id)
@@ -120,6 +124,74 @@ test('agent workflow', async () => {
   assert.equal(JSON.parse(out).body, 'piped body')
 })
 
+test('conditional writes: same-column edits, comments and reused numbers invalidate old claims', async () => {
+  const create = async () => (await req('POST', '/api/tickets', { auth: key, body: { title: 'Review this' } })).data
+  const t = await create(), path = '/api/tickets/' + t.id
+  const get = async () => (await req('GET', path, { auth: key })).data
+  const patch = body => req('PATCH', path, { auth: key, body })
+  const claim = { if_column: 'to-do', column: 'in-progress', assignee: 'me', comment: 'mine' }
+  const refuse = async revision => {
+    const current = await get()
+    assert.notEqual(current.revision, revision)
+    assert.equal((await patch({ ...claim, if_revision: revision })).status, 409)
+    assert.deepEqual(await get(), current)
+  }
+  assert.equal((await get()).revision, t.revision)
+  assert.equal((await req('GET', '/api/tickets', { auth: key })).data.find(x => x.id === t.id).revision, t.revision)
+  for (const value of [null, '', 1]) assert.equal((await patch({ ...claim, if_revision: value })).status, 400)
+  assert.equal((await patch({ if_revision: t.revision, if_column: 'done' })).status, 409)
+  assert.equal((await patch({ if_revision: t.revision })).data.revision, t.revision)
+  for (const change of [{ assignee: 'me' }, { body: 'new scope' }, { position: 0 }, { comment: 'wait' }]) {
+    const { revision } = await get()
+    assert.equal((await patch(change)).status, 200)
+    await refuse(revision)
+  }
+  let before = await get()
+  assert.equal((await req('POST', path + '/comments', { auth: human, body: { body: 'stop' } })).status, 201)
+  await refuse(before.revision)
+  before = await get()
+  for (const column of ['done', 'to-do']) assert.equal((await patch({ column })).status, 200)
+  await refuse(before.revision)
+  before = await get()
+  assert.equal((await req('DELETE', path, { auth: human })).status, 200)
+  assert.equal((await create()).id, t.id)
+  await refuse(before.revision)
+
+  // Racing updates that leave the column unchanged still have only one winner.
+  const { revision } = await get()
+  const race = await Promise.all(['first', 'second'].map(comment => patch({ if_revision: revision, comment })))
+  assert.deepEqual(race.map(r => r.status).sort(), [200, 409])
+  assert.equal((await get()).events.filter(e => e.type === 'comment').length, 1)
+  const result = race.find(r => r.status === 200).data
+  assert.equal(result.revision, (await get()).revision)
+  const cli = execFileSync(process.execPath, ['bin/kb.mjs', 'set', String(t.id), '--if-revision', result.revision, '--column', 'in-progress'],
+    { env: { ...process.env, AGENTBOARD_URL: base, AGENTBOARD_KEY: key }, input: '' })
+  assert.equal(JSON.parse(cli).column, 'in-progress')
+  const acquired = await get()
+  assert.equal((await patch({ assignee: 'me' })).status, 200)
+  assert.equal((await patch({ if_column: 'in-progress', if_revision: acquired.revision, column: 'in-review', comment: 'ready' })).status, 409)
+  assert.equal((await get()).column, 'in-progress')
+  assert.equal((await req('DELETE', path, { auth: human })).status, 200)
+})
+
+test('a conditional patch sees the edit committed by a competing writer', async () => {
+  const t = (await req('POST', '/api/tickets', { auth: key, body: { title: 'Lock test' } })).data
+  const url = '/api/tickets/' + t.id
+  const writer = new DatabaseSync(path.join(dir, 'board.db'))
+  try {
+    writer.exec('BEGIN IMMEDIATE')
+    writer.prepare('UPDATE tickets SET body=? WHERE id=?').run('human edit', t.id)
+    const pending = req('PATCH', url, { auth: key, body: { if_revision: t.revision, body: 'stale', comment: 'mine' } })
+    await new Promise(resolve => setTimeout(resolve, 100))
+    writer.exec('COMMIT')
+    assert.equal((await pending).status, 409)
+    const current = (await req('GET', url, { auth: human })).data
+    assert.equal(current.body, 'human edit')
+    assert.equal(current.events.length, 1)
+  } finally { writer.close() }
+  assert.equal((await req('DELETE', url, { auth: human })).status, 200)
+})
+
 test('projects: agents and humans share CRUD without changing ticket data', async () => {
   const projectPath = name => '/api/projects/' + encodeURIComponent(name)
   const snapshot = async id => (await req('GET', '/api/tickets/' + id, { auth: key })).data
@@ -137,15 +209,21 @@ test('projects: agents and humans share CRUD without changing ticket data', asyn
     const updated = { name: renamed, color: '#123456', repo: 'http://example.com/repo' }
     assert.deepEqual((await req('PATCH', projectPath(name), { auth, body: updated })).data, updated)
     assert.deepEqual((await req('GET', projectPath(renamed), { auth })).data, updated)
-    assert.deepEqual(await snapshot(ticket.data.id), { ...before, project: renamed, projects: [renamed] })
+    const changed = await snapshot(ticket.data.id)
+    assert.notEqual(changed.revision, before.revision)
+    assert.deepEqual(changed, { ...before, revision: changed.revision, project: renamed, projects: [renamed] })
     assert.equal((await req('GET', '/api/tickets?project=' + encodeURIComponent(renamed), { auth })).data[0].id, ticket.data.id)
     assert.equal((await req('GET', '/api/board?project=' + encodeURIComponent(renamed), { auth })).data.columns.find(c => c.slug === 'in-review').count, 1)
     assert.equal((await req('GET', projectPath(name), { auth })).status, 404)
     for (const repo of [null, '']) {
       assert.equal((await req('PATCH', projectPath(renamed), { auth, body: { repo } })).data.repo, null)
     }
+    const relinked = await snapshot(ticket.data.id)
+    assert.notEqual(relinked.revision, changed.revision)
     assert.deepEqual(await req('DELETE', projectPath(renamed), { auth }).then(r => [r.status, r.data]), [200, { ok: true }])
-    assert.deepEqual(await snapshot(ticket.data.id), { ...before, project: null, projects: [] })
+    const removed = await snapshot(ticket.data.id)
+    assert.notEqual(removed.revision, relinked.revision)
+    assert.deepEqual(removed, { ...before, revision: removed.revision, project: null, projects: [] })
     assert.equal((await req('GET', projectPath(renamed), { auth })).status, 404)
   }
 })
@@ -293,7 +371,11 @@ test('a ticket can carry several projects', async () => {
   assert.equal((await req('PATCH', '/api/tickets/' + t.id, { auth, body: { projects: 'Multi A' } })).status, 400)
   assert.deepEqual((await req('GET', '/api/tickets/' + t.id, { auth })).data.projects, ['Multi A', 'Multi B']) // a refused write changes nothing
   // Deleting a project drops only that one; the next becomes the main project.
+  const second = (await req('POST', '/api/tickets', { auth, body: { title: 'Secondary', projects: ['Multi B', 'Multi A'] } })).data
   assert.equal((await req('DELETE', '/api/projects/Multi%20A', { auth })).status, 200)
+  const url = '/api/tickets/' + second.id
+  assert.equal((await req('PATCH', url, { auth, body: { if_revision: second.revision, comment: 'stale' } })).status, 409)
+  assert.equal((await req('DELETE', url, { auth: human })).status, 200)
   t = (await req('GET', '/api/tickets/' + t.id, { auth })).data
   assert.deepEqual([t.project, t.projects], ['Multi B', ['Multi B']])
   assert.deepEqual((await patch({ projects: null })).projects, [])
@@ -327,7 +409,8 @@ test('migration: an existing board keeps every ticket\'s project and gets Extern
     }
     const after = new DatabaseSync(path.join(old, 'board.db'))
     assert.deepEqual(after.prepare('SELECT ticket_id, project_id, pos FROM ticket_projects').all().map(r => ({ ...r })), [{ ticket_id: 5, project_id: 1, pos: 0 }])
-    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 3)
+    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 4)
+    assert.equal(after.prepare('SELECT count(DISTINCT revision) n FROM ticket_revisions').get().n, 2)
     assert.deepEqual(after.prepare('SELECT slug FROM columns ORDER BY position').all().map(r => r.slug), ['to-do', 'in-review', 'external-block', 'done'])
     after.close()
   } finally { fs.rmSync(old, { recursive: true, force: true }) }
@@ -398,11 +481,16 @@ test('boards: each has its own columns and tickets, and the default board is unc
   assert.deepEqual(kb('board'), before.board)
 
   // Renaming follows through to tickets; a board with tickets, or the default board, can't be deleted.
+  const beforeRename = await get('/api/tickets/' + t.id)
+  assert.equal(await status('PATCH', '/api/columns/' + beforeRename.column + '?board=ops', { name: 'Active' }, human), 200)
+  assert.equal(await status('PATCH', '/api/tickets/' + t.id, { if_revision: beforeRename.revision, comment: 'stale' }), 409)
+  const oldRevision = (await get('/api/tickets/' + t.id)).revision
   assert.equal(await status('PATCH', '/api/boards/ops', { name: 'ops2' }), 403)
   assert.deepEqual((await req('PATCH', '/api/boards/ops', { auth: human, body: { name: 'ops2' } })).data, { name: 'ops2' })
   assert.equal(await status('PATCH', '/api/boards/ops2', { name: 'main' }, human), 409)
   assert.equal(await status('PATCH', '/api/boards/gone', { name: 'x' }, human), 404)
   assert.equal((await get('/api/tickets/' + t.id)).board, 'ops2')
+  assert.equal(await status('PATCH', '/api/tickets/' + t.id, { if_revision: oldRevision, comment: 'stale' }), 409)
   assert.equal(await status('DELETE', '/api/boards/ops2', undefined, human), 409)
   assert.equal(await status('DELETE', '/api/boards/main', undefined, human), 409)
   for (const id of [t.id, made.id]) assert.equal(await status('DELETE', '/api/tickets/' + id, undefined, human), 200)
@@ -451,21 +539,26 @@ test('migration v3: a 0.1.13 database becomes the default board, unchanged', asy
       const url = await new Promise((resolve, reject) => { s.stdout.on('data', d => { const m = /agentboard on (\S+)/.exec(d); if (m) resolve(m[1]) }); s.on('exit', reject) })
       return { url, stop: () => { s.kill(); return new Promise(r => s.on('exit', r)) } }
     }
+    let previousRevision
     for (let run = 0; run < 2; run++) { // a second start must not change anything
       const s = await boot()
       const call = async p => (await fetch(s.url + p, { headers: { Authorization: 'Bearer ab_old' } })).json()
       assert.deepEqual(await call('/api/boards'), [{ name: 'main' }])
       assert.deepEqual((await call('/api/board')).columns, [['to-do', 'To Do', 1], ['in-progress', 'In Progress', 1], ['in-review', 'In Review', 0], ['external-block', 'External block', 1], ['done', 'Done', 0]]
         .map(([slug, name, count]) => ({ slug, name, count })))
-      assert.deepEqual((await call('/api/tickets?column=in-progress&full=1'))[0], { id: 40, title: 'Claimed', body: 'body', column: 'in-progress', project: 'veydrift', projects: ['veydrift', 'radiant'],
+      const { revision, ...ticket } = (await call('/api/tickets?column=in-progress&full=1'))[0]
+      assert.match(revision, /^[a-f0-9]{32}$/)
+      if (run) assert.equal(revision, previousRevision)
+      previousRevision = revision
+      assert.deepEqual(ticket, { id: 40, title: 'Claimed', body: 'body', column: 'in-progress', project: 'veydrift', projects: ['veydrift', 'radiant'],
         assignee: 'worker', assignee_id: 2, links: ['https://git.borodutch.com/o/r/pulls/7'], position: -5, created_by: 'nikita', created_at: iso(1000), updated_at: iso(2000) })
       assert.deepEqual((await call('/api/tickets')).map(t => t.id), [43, 41, 40])
-      assert.deepEqual(Object.keys(await call('/api/tickets/41')), ['id', 'title', 'body', 'column', 'project', 'projects', 'assignee', 'assignee_id', 'links', 'position', 'created_by', 'created_at', 'updated_at', 'events'])
+      assert.deepEqual(Object.keys(await call('/api/tickets/41')), ['id', 'title', 'body', 'column', 'project', 'projects', 'assignee', 'assignee_id', 'links', 'position', 'created_by', 'created_at', 'updated_at', 'revision', 'events'])
       await s.stop()
     }
     const after = new DatabaseSync(path.join(old, 'board.db'))
     after.exec('PRAGMA foreign_keys=ON')
-    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 3)
+    assert.equal(after.prepare('PRAGMA user_version').get().user_version, 4)
     assert.deepEqual(after.prepare('PRAGMA foreign_key_check').all(), [])
     assert.deepEqual(dump(after), data)
     assert.deepEqual(columns(after), cols)
