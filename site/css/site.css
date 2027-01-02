@@ -1,0 +1,79 @@
+/* Everything the pages share: fonts, colours, the nav, buttons, blocks, code and the footer.
+   `.build` is set while the robots still have work to do (js/home.js). */
+@font-face { font-family: Gabarito; font-weight: 400 900; font-display: optional; src: url(/fonts/gabarito.woff2) format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-weight: 400 500; font-display: optional; src: url(/fonts/jetbrains-mono-normal-6ae07e7f.woff2) format("woff2"); }
+
+:root {
+  color-scheme: light dark;
+  --tomato: #ff4b2b; --blue: #2b59ff; --yellow: #ffc629; --green: #12a150; --ink: #15131a;
+  --wall: #fff8ec; --text: #15131a; --soft: #554e63; --link: #1f46d8; --blue-text: #2b59ff; --line: #ecdcc0;
+  --maple: #f7dfb6; --maple-deep: #dcb67c; --tile: #fffdf8; --tile-deep: #e6d5b8; --sheet: #ffffff;
+  --pencil: #6a7cab; --hatch: #d5dcee; --shade: #5a3a1038;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  --ease: cubic-bezier(.3, 1.4, .5, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --tomato: #f5482a; --yellow: #f8b92c; --green: #1aa257;
+    --wall: #17152a; --text: #fff1dc; --soft: #c3bad0; --link: #ffc95c; --blue-text: #6484ff; --line: #34304d;
+    --maple: #d9a872; --maple-deep: #9a6a3c; --tile: #f6e6cb; --tile-deep: #c79d6c; --sheet: #fbeed8;
+    --pencil: #98a6d3; --hatch: #3b4370; --shade: #00000070;
+  }
+}
+
+* { box-sizing: border-box; }
+html { overflow-x: clip; scroll-behavior: smooth; scroll-padding-top: 96px; -webkit-text-size-adjust: 100%; }
+body { margin: 0; overflow-x: clip; background: var(--wall); color: var(--text); font: 18px/1.55 Gabarito, "Trebuchet MS", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, ul, ol, figure, pre { margin: 0; padding: 0; }
+ul, ol { list-style: none; }
+h1, h2, h3 { font-weight: 800; letter-spacing: -.02em; line-height: 1.04; text-wrap: balance; }
+img, video { display: block; max-width: 100%; height: auto; }
+a { color: var(--link); text-underline-offset: 3px; }
+code, pre { font-family: var(--mono); font-size: .86em; }
+code { padding: .1em .4em; border-radius: 6px; background: color-mix(in srgb, currentColor 11%, transparent); overflow-wrap: anywhere; }
+button, input { font: inherit; color: inherit; }
+.i { flex: none; width: 1.15em; height: 1.15em; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--text); outline-offset: 3px; border-radius: 10px; }
+
+/* nav: once the board is out of sight, the strip under it keeps score */
+nav { position: sticky; top: 0; z-index: 20; background: var(--wall); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 24px; max-width: 1560px; min-height: 72px; margin: auto; padding: 0 40px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; color: var(--text); font-size: 22px; font-weight: 700; letter-spacing: -.02em; text-decoration: none; }
+.mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: #fff; background: linear-gradient(135deg, #7c8cff, #a78bfa); }
+.mark .i { width: 19px; height: 19px; }
+.links { display: flex; align-items: center; gap: 28px; }
+.links a:not(.btn) { display: inline-flex; align-items: center; min-height: 44px; color: var(--text); font-weight: 600; font-size: 17px; text-decoration: none; white-space: nowrap; }
+.links a:not(.btn):hover { text-decoration: underline; text-decoration-thickness: 3px; }
+
+/* painted wooden blocks: a lit face on a thicker, darker edge */
+.btn { --face: var(--tile); --deep: var(--tile-deep); display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 48px; padding: 8px 20px 10px; border: 0; border-radius: 14px;
+  background: var(--face); color: var(--ink); font-weight: 700; font-size: 17px; line-height: 1.2; text-decoration: none; white-space: nowrap; cursor: pointer;
+  box-shadow: inset 0 -5px 0 var(--deep), inset 0 2px 0 #ffffff59, 0 4px 8px -2px var(--shade); transition: translate .15s, box-shadow .15s, background-color .4s; }
+.btn:hover { translate: 0 -2px; box-shadow: inset 0 -5px 0 var(--deep), inset 0 2px 0 #ffffff59, 0 8px 14px -3px var(--shade); }
+.btn:active { translate: 0 3px; box-shadow: inset 0 -2px 0 var(--deep), inset 0 2px 0 #ffffff59, 0 1px 3px var(--shade); }
+.btn.primary { --face: var(--tomato); --deep: #c92f13; }
+.btn.blue { --face: var(--blue); --deep: #1a3cc4; color: #fff; }
+.links .btn { min-height: 44px; font-size: 16px; }
+
+pre { overflow-x: auto; line-height: 1.65; }
+pre .c { color: #6d5f78; }
+
+footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 28px; max-width: 1240px; margin: 0 auto; padding: 32px 40px 56px; font-size: 16px; color: var(--soft); }
+footer a { display: inline-block; padding: 4px 0; }
+footer p { flex: 0 0 100%; max-width: 90ch; line-height: 1.5; }
+footer p a { display: inline; }
+footer .brand { display: inline-flex; margin-right: auto; }
+
+@media (max-width: 699px) {
+  html { scroll-padding-top: 76px; }
+  .bar { min-height: 60px; padding: 0 16px; gap: 12px; }
+  .links a:not(.btn) { display: none; }
+  footer { padding: 24px 16px 40px; }
+  footer .brand { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

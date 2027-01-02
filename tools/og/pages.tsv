@@ -1,1 +1,3 @@
-compare	agentboard vs Vibe Kanban, Backlog.md, Taskmaster and Linear	Where AI coding agents keep their tasks, side by side
+og-blocks		
+og/compare-blocks	agentboard vs Vibe Kanban, Backlog.md, Taskmaster and Linear	Where AI coding agents keep their tasks, side by side
+og/claude-code-kanban-board-blocks	Give Claude Code a shared kanban board through the API	Tested on November 2, 2026 with agentboard 0.1.13

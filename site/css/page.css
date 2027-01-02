@@ -1,0 +1,40 @@
+/* The reading pages: the comparison and the guide. */
+main { max-width: 1000px; margin: 0 auto; padding: 56px 40px 96px; }
+h1 { font-size: clamp(36px, 5.4vw, 66px); letter-spacing: -.03em; }
+h2 { margin: 72px 0 16px; font-size: clamp(28px, 3.4vw, 42px); }
+h3 { margin: 32px 0 8px; font-size: 24px; }
+main p, main li { max-width: 46em; color: var(--soft); }
+main p { margin-top: 16px; }
+main strong { color: var(--text); font-weight: 600; }
+.lede { font-size: 21px; line-height: 1.5; } h1 + .lede { margin-top: 28px; }
+.meta, .notes { font-size: 16px; }
+main ul { display: grid; gap: 12px; margin-top: 16px; }
+main li { position: relative; padding-left: 30px; }
+main li::before { content: ""; position: absolute; left: 0; top: 7px; width: 15px; height: 15px; border-radius: 5px; background: var(--c); box-shadow: inset 0 -3px 0 #0000002e; }
+main li:nth-child(4n + 1) { --c: var(--tomato); } main li:nth-child(4n + 2) { --c: var(--blue); } main li:nth-child(4n + 3) { --c: var(--yellow); } main li:nth-child(4n) { --c: var(--green); }
+
+/* who is at work here: one robot on top of a beam */
+.sitter { position: relative; height: 136px; margin-bottom: 64px; border-bottom: 26px solid var(--maple); border-radius: 0 0 13px 13px; box-shadow: 0 6px 0 var(--maple-deep); }
+.sitter i { position: absolute; bottom: -84px; width: 170px; height: 190px; background: 90% 0 / 1100% 100%; }
+.sitter .pip { right: 4%; background-image: url(../img/toys/pip.avif); } .sitter .tuck { right: 4%; background-image: url(../img/toys/tuck.avif); }
+
+pre { margin-top: 16px; padding: 20px 22px 26px; border-radius: 16px; background: var(--sheet); color: var(--ink); font-size: 15px; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: inset 0 -7px 0 var(--tile-deep), inset 0 0 0 1px var(--tile-deep); }
+pre code { padding: 0; background: none; font-size: inherit; }
+pre + pre { margin-top: 10px; background: var(--ink); color: #fff1dc; box-shadow: inset 0 -7px 0 #000; }
+
+.table { margin-top: 28px; padding: 10px 10px 20px; border-radius: 26px; background: var(--maple); box-shadow: inset 0 -12px 0 var(--maple-deep), inset 0 3px 0 #ffffff4d; }
+table { width: 100%; border-spacing: 0; border-radius: 16px; overflow: hidden; background: var(--sheet); color: var(--ink); font-size: 16px; line-height: 1.35; }
+th, td { padding: 13px 12px; text-align: left; vertical-align: top; overflow-wrap: break-word; }
+th { font-weight: 700; border-bottom: 3px solid var(--tile-deep); } tr + tr td { border-top: 1px solid var(--tile-deep); }
+td:first-child { font-weight: 700; } th:nth-child(2), td:nth-child(2) { background: var(--yellow); font-weight: 600; }
+
+@media (max-width: 900px) { /* one block per feature, every product's value labelled, ours first */
+  .table { padding: 0; background: none; box-shadow: none; }
+  table { background: none; overflow: visible; } thead { display: none; } table, tbody, tr, td { display: block; }
+  tr { margin-bottom: 16px; padding: 18px 18px 24px; border-radius: 20px; background: var(--sheet); box-shadow: inset 0 -8px 0 var(--tile-deep), inset 0 0 0 1px var(--tile-deep); }
+  td { display: flex; justify-content: space-between; gap: 20px; padding: 9px 0; font-size: 17px; text-align: right; } td::before { content: attr(data-label); flex: none; color: #675c70; font-weight: 400; text-align: left; }
+  td:first-child { padding-top: 0; font-size: 22px; } td:first-child::before { content: none; }
+  td:nth-child(2) { margin: 0 -8px; padding: 9px 8px; border-radius: 10px; } td:nth-child(2)::before { color: var(--ink); }
+  tr + tr td { border: 0; }
+}
+@media (max-width: 699px) { main { padding: 32px 16px 64px; } h2 { margin-top: 56px; } .lede { font-size: 19px; } pre { padding: 16px 16px 22px; font-size: 14px; } .sitter { margin-bottom: 60px; } }
