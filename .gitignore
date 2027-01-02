@@ -4,3 +4,4 @@ site/icons.svg
 result
 test-results
 playwright-report
+__pycache__
